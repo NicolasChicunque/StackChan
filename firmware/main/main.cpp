@@ -58,6 +58,9 @@ extern "C" void app_main(void)
 #if STACKCHAN_ENABLE_APP_SPEAKER
         GetMooncake().installApp(std::make_unique<AppSpeaker>());
 #endif
+#if STACKCHAN_ENABLE_APP_VOICE
+        GetMooncake().installApp(std::make_unique<AppVoice>());
+#endif
 #if STACKCHAN_ENABLE_APP_FX
         GetMooncake().installApp(std::make_unique<AppFx>());
 #endif

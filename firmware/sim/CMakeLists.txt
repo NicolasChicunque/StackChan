@@ -62,6 +62,7 @@ set(SIM_SOURCES
     sim_app_alarm.cpp
     sim_app_gemini.cpp
     sim_app_speaker.cpp
+    sim_app_voice.cpp
 )
 
 if(WIN32)

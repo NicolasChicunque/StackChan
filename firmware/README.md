@@ -30,7 +30,7 @@ To stay comfortably inside the ESP32-S3 OTA partition limit, custom apps are com
 
 | Pack | Flags |
 | --- | --- |
-| **Community Suite** *(default)* | `-DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=ON -DSTACKCHAN_ENABLE_APP_GEMINI=ON -DSTACKCHAN_ENABLE_APP_MCP=ON -DSTACKCHAN_ENABLE_APP_SPEAKER=ON` |
+| **Community Suite** *(default)* | `-DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=ON -DSTACKCHAN_ENABLE_APP_GEMINI=ON -DSTACKCHAN_ENABLE_APP_MCP=ON -DSTACKCHAN_ENABLE_APP_SPEAKER=ON -DSTACKCHAN_ENABLE_APP_VOICE=ON` |
 | **Community Labs Pack (12 Apps)** | Set the 4 flags above to `OFF` and enable `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL` |
 | **Standalone App** | Enable only one `STACKCHAN_ENABLE_APP_<NAME>=ON` and set the rest to `OFF` |
 
@@ -43,7 +43,7 @@ idf.py -DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=OFF -DSTACKC
 ## Built-in Apps
 
 - **Stock M5Stack:** `AI.AGENT`, `AVATAR`, `ESPNOW.REMOTE`, `APP.CENTER` *(with Community/Official store toggle & SD cache)*, `EZDATA`, `DANCE`, `SETUP`
-- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance)
+- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `VOICE` (Always-On Alexa-style Wake Word + AEC + Gemini Live + background `MusicEngine`; custom wake word via `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`)
 - **Community Labs Pack:** `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL`
 
 ## Fast Local Iteration (Desktop UI Simulator & ccache Builds)

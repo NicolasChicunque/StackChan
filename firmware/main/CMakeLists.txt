@@ -14,6 +14,7 @@ option(STACKCHAN_ENABLE_APP_ALARM     "Include Alarm Clock, Timer & Stopwatch ap
 option(STACKCHAN_ENABLE_APP_GEMINI    "Include Gemini Live voice assistant app" ON)
 option(STACKCHAN_ENABLE_APP_MCP       "Include MCP voice & robot bridge app" ON)
 option(STACKCHAN_ENABLE_APP_SPEAKER   "Include Wi-Fi & USB-C External Speaker app" ON)
+option(STACKCHAN_ENABLE_APP_VOICE     "Include Always-On Voice Assistant (Wake Word + BG Music) app" ON)
 option(STACKCHAN_ENABLE_APP_FX        "Include Currency Converter (FX) app" OFF)
 option(STACKCHAN_ENABLE_APP_HEALTH    "Include Presence & Active Breaks (HEALTH) app" OFF)
 option(STACKCHAN_ENABLE_APP_GAMES     "Include Board Game Companion (GAMES) app" OFF)
@@ -42,7 +43,11 @@ file(GLOB_RECURSE STACK_CHAN_SOURCES
     "stackchan/*.cpp"
 )
 if(NOT STACKCHAN_ENABLE_APP_MUSIC)
-    list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_music_player/")
+    if(STACKCHAN_ENABLE_APP_VOICE)
+        list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_music_player/app_music_player\\.cpp$")
+    else()
+        list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_music_player/")
+    endif()
 endif()
 if(NOT STACKCHAN_ENABLE_APP_ALARM)
     list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_alarm/")
@@ -55,6 +60,10 @@ if(NOT STACKCHAN_ENABLE_APP_MCP)
 endif()
 if(NOT STACKCHAN_ENABLE_APP_SPEAKER)
     list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_speaker/")
+endif()
+if(NOT STACKCHAN_ENABLE_APP_VOICE)
+    list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_voice/")
+    list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/common/music_engine\\.cpp$")
 endif()
 if(NOT STACKCHAN_ENABLE_APP_FX)
     list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_fx/")
@@ -636,6 +645,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     STACKCHAN_ENABLE_APP_GEMINI=$<BOOL:${STACKCHAN_ENABLE_APP_GEMINI}>
     STACKCHAN_ENABLE_APP_MCP=$<BOOL:${STACKCHAN_ENABLE_APP_MCP}>
     STACKCHAN_ENABLE_APP_SPEAKER=$<BOOL:${STACKCHAN_ENABLE_APP_SPEAKER}>
+    STACKCHAN_ENABLE_APP_VOICE=$<BOOL:${STACKCHAN_ENABLE_APP_VOICE}>
     STACKCHAN_ENABLE_APP_FX=$<BOOL:${STACKCHAN_ENABLE_APP_FX}>
     STACKCHAN_ENABLE_APP_HEALTH=$<BOOL:${STACKCHAN_ENABLE_APP_HEALTH}>
     STACKCHAN_ENABLE_APP_GAMES=$<BOOL:${STACKCHAN_ENABLE_APP_GAMES}>

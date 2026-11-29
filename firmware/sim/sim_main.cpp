@@ -20,6 +20,7 @@ enum class ActiveApp : uint8_t {
     Alarm,
     Gemini,
     Speaker,
+    Voice,
 };
 
 SimState s_state;
@@ -109,6 +110,7 @@ void destroy_all_views()
     destroy_alarm_preview();
     destroy_gemini_preview();
     destroy_speaker_preview();
+    destroy_voice_preview();
     if (s_launcher) {
         lv_obj_delete(s_launcher);
         s_launcher = nullptr;
@@ -141,6 +143,7 @@ void build_launcher()
         {LV_SYMBOL_BELL "  ALARM",    "Clock & Timer",    0xB45309, ActiveApp::Alarm},
         {LV_SYMBOL_CHARGE "  GEMINI", "Live Voice + MCP", 0x2563EB, ActiveApp::Gemini},
         {LV_SYMBOL_VOLUME_MAX "  SPEAKER", "Wi-Fi & USB-C", 0x0F766E, ActiveApp::Speaker},
+        {LV_SYMBOL_AUDIO "  VOICE", "Wake Word + Music", 0x7C3AED, ActiveApp::Voice},
     };
 
     constexpr int tile_w = 144;
@@ -196,6 +199,7 @@ void build_active()
         case ActiveApp::Alarm:    create_alarm_preview(scr); break;
         case ActiveApp::Gemini:   create_gemini_preview(scr); break;
         case ActiveApp::Speaker:  create_speaker_preview(scr); break;
+        case ActiveApp::Voice:    create_voice_preview(scr); break;
     }
 }
 
@@ -206,6 +210,7 @@ void tick_active(uint32_t now_ms)
         case ActiveApp::Alarm:   update_alarm_preview(now_ms); break;
         case ActiveApp::Gemini:  update_gemini_preview(now_ms); break;
         case ActiveApp::Speaker: update_speaker_preview(now_ms); break;
+        case ActiveApp::Voice:   update_voice_preview(now_ms); break;
         default: break;
     }
 }
