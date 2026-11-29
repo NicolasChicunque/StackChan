@@ -139,7 +139,7 @@ private:
     std::string _wake_phrase = "Hi StackChan";
     int _sensitivity_pct     = 75;
     int _listen_timeout_s    = 120;  // 30 / 60 / 120 / 300 s
-    bool _dance_enabled      = true;
+    std::atomic<bool> _dance_enabled{true};
     bool _in_settings        = false;
 
     std::vector<std::unique_ptr<IVoiceSkill>> _skills;

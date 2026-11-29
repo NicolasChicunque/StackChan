@@ -48,7 +48,7 @@ constexpr const char* DEFAULT_PHRASE = "Hi StackChan";
 
 constexpr size_t CAPTURE_RING_SAMPLES = 16000 * 2;  // 2 s @ 16 kHz (PSRAM)
 constexpr size_t PREROLL_SAMPLES      = 4800;       // 300 ms @ 16 kHz
-constexpr size_t TTS_RING_SAMPLES     = 24000 * 4;  // 4 s @ 24 kHz (PSRAM)
+constexpr size_t TTS_RING_SAMPLES     = 24000 * 8;  // 8 s @ 24 kHz (PSRAM — fits full conversational turns)
 constexpr size_t B64_DECODE_CAP       = 32768;
 
 constexpr int VAD_TRIG_RMS_MIN        = 650;   // Normal desk voice (~2500+) clears easily; room silence (~100..400) ignored
@@ -231,6 +231,7 @@ void AppVoice::onOpen()
     // 3. Register & start pluggable background skills (add Alarm/Timer/Speaker/etc. here later!)
     _skills.clear();
     _skills.push_back(std::make_unique<MusicVoiceSkill>());
+    _skills.push_back(std::make_unique<RobotVoiceSkill>([this](bool en) { _dance_enabled.store(en); }));
     for (auto& sk : _skills) sk->start();
 
     // 4. Load configs (/sd/config/voice.txt, /sd/config/gemini.txt, NVS)
@@ -359,10 +360,10 @@ void AppVoice::load_voice_config(bool reload_sd)
 {
     {
         Settings s(NVS_VOICE_NS, false);
-        _wake_phrase     = s.GetString("wake_phrase", DEFAULT_PHRASE);
-        _sensitivity_pct = std::clamp<int>(s.GetInt("wake_sens", 75), 10, 95);
+        _wake_phrase      = s.GetString("wake_phrase", DEFAULT_PHRASE);
+        _sensitivity_pct  = std::clamp<int>(s.GetInt("wake_sens", 75), 10, 95);
         _listen_timeout_s = sanitize_timeout(s.GetInt("listen_s", 120));
-        _dance_enabled   = (s.GetInt("dance", 1) != 0);
+        _dance_enabled.store(s.GetInt("dance", 1) != 0);
     }
 
     if (reload_sd) {
@@ -386,7 +387,7 @@ void AppVoice::save_voice_config()
     s.SetString("wake_phrase", _wake_phrase);
     s.SetInt("wake_sens", _sensitivity_pct);
     s.SetInt("listen_s", _listen_timeout_s);
-    s.SetInt("dance", _dance_enabled ? 1 : 0);
+    s.SetInt("dance", _dance_enabled.load() ? 1 : 0);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -601,10 +602,13 @@ bool AppVoice::send_setup_message()
     cJSON* parts    = cJSON_AddArrayToObject(sys_inst, "parts");
     cJSON* part0    = cJSON_CreateObject();
     std::string sys =
-        "You are StackChan, a snappy, warm smart-speaker robot assistant. "
-        "Reply in the user's spoken language in ONE very short sentence (max 10 words). "
-        "When the user asks to control music, radio, playback, or volume, IMMEDIATELY call the matching tool. "
-        "If a requested action is unavailable, briefly explain why. "
+        "You are StackChan, a warm, witty, helpful desktop robot assistant powered by Gemini. "
+        "Always reply in the user's spoken language. "
+        "For general questions, advice, explanations, jokes, or casual chat, converse naturally and helpfully "
+        "in 2 to 4 concise spoken sentences (like a smart companion). "
+        "When the user asks to control music, radio, random/shuffle/repeat, playback, volume, or robot movement/dance "
+        "(e.g., stop moving, don't dance, dance, look around), IMMEDIATELY call the matching tool and confirm in ONE "
+        "short sentence. If a requested song or action is unavailable, briefly say why. "
         "Available services: " +
         skills_ctx + ".";
     cJSON_AddStringToObject(part0, "text", sys.c_str());
@@ -960,8 +964,9 @@ bool AppVoice::run_thinking_and_speaking()
         const bool tts_empty   = (_tts_ring.available() == 0);
 
         if (_server_turn_done.load() && !_tool_reply_pending.load() && tts_empty) break;
-        if (last_rx != 0 && tts_empty && (now - last_rx) > 1000) break;
-        if ((now - wait_t0) > (saw_any_tool ? 5500U : 9500U)) break;
+        if (last_rx != 0 && tts_empty && (now - last_rx) > 1500U) break;
+        if (last_rx == 0 && (now - wait_t0) > (saw_any_tool ? 6500U : 11000U)) break;
+        if ((now - wait_t0) > 60000U) break;
         vTaskDelay(std::max<TickType_t>(2, pdMS_TO_TICKS(20)));
     }
 
@@ -1197,11 +1202,16 @@ void AppVoice::update_robot_feedback(uint32_t now)
         uint8_t br = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(sk.audio_level * 180.0f) + 25, 25, 200));
         set_rgb(br / 2, 20, br);
 
-        if (_dance_enabled && (now - _last_dance_ms) >= 580) {
-            _last_dance_ms = now;
-            _sway_side     = -_sway_side;
-            GetStackChan().motion().moveWithSpeed(_sway_side * 70, (_sway_side > 0) ? 45 : -25, 450);
-            _was_dancing = true;
+        if (_dance_enabled.load()) {
+            if ((now - _last_dance_ms) >= 580) {
+                _last_dance_ms = now;
+                _sway_side     = -_sway_side;
+                GetStackChan().motion().moveWithSpeed(_sway_side * 70, (_sway_side > 0) ? 45 : -25, 450);
+                _was_dancing = true;
+            }
+        } else if (_was_dancing) {
+            move_home(500);
+            _was_dancing = false;
         }
         return;
     }
@@ -1419,8 +1429,8 @@ void AppVoice::build_ui()
     lv_obj_add_event_cb(
         _btn_set_dance,
         [](lv_event_t* e) {
-            auto* self           = static_cast<AppVoice*>(lv_event_get_user_data(e));
-            self->_dance_enabled = !self->_dance_enabled;
+            auto* self = static_cast<AppVoice*>(lv_event_get_user_data(e));
+            self->_dance_enabled.store(!self->_dance_enabled.load());
             self->save_voice_config();
             self->refresh_settings_ui();
         },
@@ -1484,11 +1494,12 @@ void AppVoice::refresh_settings_ui()
         }
         lv_label_set_text(_lbl_set_timeout, buf);
     }
+    const bool dance_on = _dance_enabled.load();
     if (_btn_set_dance) {
-        lv_obj_set_style_bg_color(_btn_set_dance, lv_color_hex(_dance_enabled ? COL_TEAL_DK : COL_CARD_HI), 0);
+        lv_obj_set_style_bg_color(_btn_set_dance, lv_color_hex(dance_on ? COL_TEAL_DK : COL_CARD_HI), 0);
     }
     if (_lbl_set_dance) {
-        lv_label_set_text(_lbl_set_dance, _dance_enabled ? "DANCE: ON" : "DANCE: OFF");
+        lv_label_set_text(_lbl_set_dance, dance_on ? "DANCE: ON" : "DANCE: OFF");
     }
 }
 

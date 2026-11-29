@@ -14,6 +14,7 @@
 #include <driver/sdspi_host.h>
 #include <esp_aac_dec.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <esp_vfs_fat.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -525,32 +526,61 @@ bool MusicEngine::start_radio_locked(int station_idx)
     return true;
 }
 
+int MusicEngine::pick_random_track_locked() const
+{
+    const int n = static_cast<int>(_tracks.size());
+    if (n <= 1) return 0;
+    int idx = static_cast<int>(esp_random() % static_cast<uint32_t>(n));
+    if (idx == _track_idx) idx = (idx + 1) % n;
+    return idx;
+}
+
 std::string MusicEngine::play(const std::string& query)
 {
     std::lock_guard<std::mutex> lk(_mtx);
     if (_tracks.empty()) {
-        // Fallback to Internet Radio if no SD tracks exist
-        if (_wifi_svc && !_wifi_svc->get_stations().empty()) {
-            if (start_radio_locked(_radio_idx)) {
-                return "No SD tracks found, playing radio: " + _now_playing;
-            }
+        if (_wifi_svc && !_wifi_svc->get_stations().empty() && start_radio_locked(_radio_idx)) {
+            return "No SD tracks found, playing radio: " + _now_playing;
         }
         return "No music tracks found on microSD card";
     }
 
     if (!query.empty()) {
-        std::string q = to_lower(query);
-        for (int i = 0; i < static_cast<int>(_tracks.size()); ++i) {
-            std::string t_str(_tracks[i].title.c_str(), _tracks[i].title.size());
-            std::string p_str(_tracks[i].path.c_str(), _tracks[i].path.size());
-            if (to_lower(t_str).find(q) != std::string::npos ||
-                to_lower(p_str).find(q) != std::string::npos) {
-                if (start_track_locked(i)) {
-                    return "Playing track: " + _now_playing;
-                }
+        // Multi-word token match (every word in query must appear in title or path)
+        std::vector<std::string> tokens;
+        std::string cur;
+        for (char ch : to_lower(query)) {
+            if (std::isalnum(static_cast<unsigned char>(ch))) {
+                cur.push_back(ch);
+            } else if (!cur.empty()) {
+                tokens.push_back(std::move(cur));
+                cur.clear();
             }
         }
-        return "No track matching '" + query + "' found on SD card";
+        if (!cur.empty()) tokens.push_back(std::move(cur));
+
+        std::vector<int> matches;
+        for (int i = 0; i < static_cast<int>(_tracks.size()); ++i) {
+            std::string hay = to_lower(std::string(_tracks[i].title.c_str(), _tracks[i].title.size()) + " " +
+                                       std::string(_tracks[i].path.c_str(), _tracks[i].path.size()));
+            bool ok = !tokens.empty();
+            for (const auto& tok : tokens) {
+                if (hay.find(tok) == std::string::npos) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) matches.push_back(i);
+        }
+
+        if (matches.empty()) return "No track matching '" + query + "' found on SD card";
+
+        int chosen = matches[0];
+        if (matches.size() > 1) {
+            chosen = matches[esp_random() % matches.size()];
+            if (chosen == _track_idx) chosen = matches[(0 + 1) % matches.size()];
+        }
+        return start_track_locked(chosen) ? ("Playing track: " + _now_playing) : "Unable to play matching track";
     }
 
     if (_started.load() && !_radio_mode.load() && !_playing.load()) {
@@ -558,10 +588,16 @@ std::string MusicEngine::play(const std::string& query)
         return "Resumed track: " + _now_playing;
     }
 
-    if (start_track_locked(_track_idx)) {
-        return "Playing track: " + _now_playing;
-    }
-    return "Unable to play SD track";
+    int idx = _shuffle.load() ? pick_random_track_locked() : _track_idx;
+    return start_track_locked(idx) ? ("Playing track: " + _now_playing) : "Unable to play SD track";
+}
+
+std::string MusicEngine::playRandom()
+{
+    std::lock_guard<std::mutex> lk(_mtx);
+    if (_tracks.empty()) return "No music tracks found on microSD card";
+    int idx = pick_random_track_locked();
+    return start_track_locked(idx) ? ("Playing random track: " + _now_playing) : "Unable to play random track";
 }
 
 std::string MusicEngine::playRadio(const std::string& station_query)
@@ -656,36 +692,60 @@ std::string MusicEngine::nextTrack()
 {
     std::lock_guard<std::mutex> lk(_mtx);
     if (_radio_mode.load()) {
-        if (start_radio_locked(_radio_idx + 1)) {
-            return "Switched to radio: " + _now_playing;
-        }
-        return "No radio stations available";
+        return start_radio_locked(_radio_idx + 1) ? ("Switched to radio: " + _now_playing)
+                                                  : "No radio stations available";
     }
-    if (_tracks.empty()) {
-        return "No tracks on microSD";
-    }
-    if (start_track_locked(_track_idx + 1)) {
-        return "Playing next track: " + _now_playing;
-    }
-    return "Could not advance track";
+    if (_tracks.empty()) return "No tracks on microSD";
+    int idx = _shuffle.load() ? pick_random_track_locked() : (_track_idx + 1);
+    return start_track_locked(idx) ? ("Playing next track: " + _now_playing) : "Could not advance track";
 }
 
 std::string MusicEngine::prevTrack()
 {
     std::lock_guard<std::mutex> lk(_mtx);
     if (_radio_mode.load()) {
-        if (start_radio_locked(_radio_idx - 1)) {
-            return "Switched to radio: " + _now_playing;
-        }
-        return "No radio stations available";
+        return start_radio_locked(_radio_idx - 1) ? ("Switched to radio: " + _now_playing)
+                                                  : "No radio stations available";
     }
-    if (_tracks.empty()) {
-        return "No tracks on microSD";
+    if (_tracks.empty()) return "No tracks on microSD";
+    return start_track_locked(_track_idx - 1) ? ("Playing previous track: " + _now_playing)
+                                              : "Could not go to previous track";
+}
+
+std::string MusicEngine::restartTrack()
+{
+    std::lock_guard<std::mutex> lk(_mtx);
+    if (_radio_mode.load()) {
+        return start_radio_locked(_radio_idx) ? ("Reconnecting radio: " + _now_playing) : "Failed to restart radio";
     }
-    if (start_track_locked(_track_idx - 1)) {
-        return "Playing previous track: " + _now_playing;
+    if (_tracks.empty()) return "No tracks on microSD";
+    return start_track_locked(_track_idx) ? ("Restarted track: " + _now_playing) : "Could not restart track";
+}
+
+std::string MusicEngine::setShuffle(bool enabled)
+{
+    _shuffle.store(enabled);
+    return enabled ? "Shuffle mode enabled" : "Shuffle mode disabled";
+}
+
+std::string MusicEngine::setRepeat(bool enabled)
+{
+    _repeat.store(enabled);
+    return enabled ? "Repeat track enabled" : "Repeat track disabled";
+}
+
+std::string MusicEngine::nowPlayingInfo() const
+{
+    std::lock_guard<std::mutex> lk(_mtx);
+    if (!_playing.load() && !_started.load()) {
+        return "Nothing playing. SD library has " + std::to_string(_tracks.size()) + " tracks.";
     }
-    return "Could not go to previous track";
+    std::string mode = _radio_mode.load()
+                           ? "Internet Radio"
+                           : ("SD track " + std::to_string(_track_idx + 1) + " of " + std::to_string(_tracks.size()));
+    return (_playing.load() ? "Playing: " : "Paused: ") + _now_playing + " (" + mode +
+           ", vol " + std::to_string(GetHAL().getSpeakerVolume()) + "%" +
+           (_shuffle.load() ? ", shuffle ON" : "") + (_repeat.load() ? ", repeat ON" : "") + ")";
 }
 
 std::string MusicEngine::setVolume(int vol)
@@ -871,11 +931,12 @@ void MusicEngine::audio_task_loop()
 
     auto auto_advance_sd = [&]() {
         std::lock_guard<std::mutex> lk(_mtx);
-        if (!_tracks.empty()) {
-            start_track_locked(_track_idx + 1);
-        } else {
+        if (_tracks.empty()) {
             _playing = false;
+            return;
         }
+        int next_idx = _repeat.load() ? _track_idx : (_shuffle.load() ? pick_random_track_locked() : (_track_idx + 1));
+        start_track_locked(next_idx);
     };
 
     while (_task_running.load()) {

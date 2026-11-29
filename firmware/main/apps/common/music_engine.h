@@ -50,12 +50,17 @@ public:
 
     /* ------------------------- Voice / App Controls ----------------------- */
     std::string play(const std::string& query = "");
+    std::string playRandom();
     std::string playRadio(const std::string& station_query = "");
     std::string pause();
     std::string resume();
     std::string stopPlayback();
     std::string nextTrack();
     std::string prevTrack();
+    std::string restartTrack();
+    std::string setShuffle(bool enabled);
+    std::string setRepeat(bool enabled);
+    std::string nowPlayingInfo() const;
     std::string setVolume(int vol);
     std::string changeVolume(int delta);
     std::string listSummary() const;
@@ -122,6 +127,7 @@ private:
 
     bool start_track_locked(int idx);
     bool start_radio_locked(int station_idx);
+    int pick_random_track_locked() const;
 
     static AudioProbe probe_wav(const std::string& path);
     static AudioProbe probe_mp3(const std::string& path);
@@ -172,6 +178,8 @@ private:
     std::atomic<bool> _playing{false};
     std::atomic<bool> _ducked{false};
     std::atomic<bool> _radio_mode{false};
+    std::atomic<bool> _shuffle{false};
+    std::atomic<bool> _repeat{false};
     std::atomic<bool> _prebuffering{false};
     std::atomic<bool> _cmd_reload{false};
     std::atomic<bool> _cmd_close{false};

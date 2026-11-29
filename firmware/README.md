@@ -43,7 +43,7 @@ idf.py -DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=OFF -DSTACKC
 ## Built-in Apps
 
 - **Stock M5Stack:** `AI.AGENT`, `AVATAR`, `ESPNOW.REMOTE`, `APP.CENTER` *(with Community/Official store toggle & SD cache)*, `EZDATA`, `DANCE`, `SETUP`
-- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `VOICE` (Always-On Alexa-style Wake Word + AEC + Gemini Live + background `MusicEngine`; custom wake word via `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`)
+- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `VOICE` (Half-duplex Voice OS with Gemini Live chat, local VAD, `SLEEP` offline Wake Word via built-in WakeNet9L or `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`, and extensible `IVoiceSkill` modules including `MusicEngine` & robot dance/motion control)
 - **Community Labs Pack:** `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL`
 
 ## Fast Local Iteration (Desktop UI Simulator & ccache Builds)

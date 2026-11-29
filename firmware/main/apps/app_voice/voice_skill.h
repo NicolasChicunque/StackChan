@@ -7,17 +7,19 @@
 
 #include <apps/common/music_engine.h>
 #include <cJSON.h>
+#include <stackchan/stackchan.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 /**
  * @brief Lightweight status reported by any background Voice Skill to AppVoice.
  *
- * AppVoice uses `needs_exclusive_speaker` to automatically pause the mic/wake
- * engine while heavy audio plays (music, radio, speaker) for zero lag, while
- * keeping hands-free Wake Word active for silent skills (alarms, timers, etc.).
+ * `needs_exclusive_speaker`: when true (Music, Radio, Speaker), AppVoice pauses
+ * the mic at 0% CPU so audio plays smoothly; silent skills (Alarm, Timer, Robot)
+ * leave `needs_exclusive_speaker = false` so voice stays hands-free.
  */
 struct VoiceSkillStatus {
     bool active                  = false;
@@ -30,8 +32,6 @@ struct VoiceSkillStatus {
 
 /**
  * @brief Pluggable interface for background services controlled by AppVoice.
- * Add new capabilities (Alarm, Speaker, Dance, Home) by implementing this
- * interface and registering it in AppVoice — no changes to the voice core.
  */
 class IVoiceSkill {
 public:
@@ -40,16 +40,57 @@ public:
     virtual void start() = 0;
     virtual void stop()  = 0;
 
-    // Gemini Live Function Calling schema & execution
     virtual void appendToolsJson(cJSON* fn_array) const                                       = 0;
     virtual std::string promptSummary() const                                                 = 0;
     virtual bool handleTool(const std::string& name, const cJSON* args, std::string& out_msg) = 0;
 
-    // Speaker arbitration & UI telemetry
     virtual void setPausedForVoice(bool paused)                  = 0;
     virtual size_t popAudio24k(int16_t* out, size_t max_samples) = 0;
     virtual VoiceSkillStatus getStatus() const                   = 0;
 };
+
+namespace voice_skill_detail {
+
+inline cJSON* begin_tool(cJSON* fn_array, const char* name, const char* desc, cJSON*& out_props)
+{
+    cJSON* fn = cJSON_CreateObject();
+    cJSON_AddStringToObject(fn, "name", name);
+    cJSON_AddStringToObject(fn, "description", desc);
+    cJSON* p = cJSON_AddObjectToObject(fn, "parameters");
+    cJSON_AddStringToObject(p, "type", "OBJECT");
+    out_props = cJSON_AddObjectToObject(p, "properties");
+    cJSON_AddItemToArray(fn_array, fn);
+    return p;
+}
+
+inline void add_prop(cJSON* props, const char* key, const char* type, const char* desc = nullptr)
+{
+    cJSON* o = cJSON_AddObjectToObject(props, key);
+    cJSON_AddStringToObject(o, "type", type);
+    if (desc) cJSON_AddStringToObject(o, "description", desc);
+}
+
+inline void add_required(cJSON* params, const char* key)
+{
+    cJSON* req = cJSON_AddArrayToObject(params, "required");
+    cJSON_AddItemToArray(req, cJSON_CreateString(key));
+}
+
+inline std::string arg_str(const cJSON* args, const char* key)
+{
+    if (!args || !cJSON_IsObject(args)) return "";
+    cJSON* v = cJSON_GetObjectItem(args, key);
+    return (v && cJSON_IsString(v) && v->valuestring) ? std::string(v->valuestring) : "";
+}
+
+inline bool arg_bool(const cJSON* args, const char* key)
+{
+    if (!args || !cJSON_IsObject(args)) return false;
+    cJSON* v = cJSON_GetObjectItem(args, key);
+    return (v && cJSON_IsTrue(v));
+}
+
+}  // namespace voice_skill_detail
 
 /**
  * @brief Background Music & Internet Radio skill backed by MusicEngine.
@@ -61,102 +102,66 @@ public:
 
     void appendToolsJson(cJSON* fn_array) const override
     {
-        // 1. music_play(query?)
-        {
-            cJSON* fn = cJSON_CreateObject();
-            cJSON_AddStringToObject(fn, "name", "music_play");
-            cJSON_AddStringToObject(fn, "description",
-                                    "Play music from microSD card. Optional `query` searches by song/artist.");
-            cJSON* p     = cJSON_AddObjectToObject(fn, "parameters");
-            cJSON_AddStringToObject(p, "type", "OBJECT");
-            cJSON* props = cJSON_AddObjectToObject(p, "properties");
-            cJSON* q     = cJSON_AddObjectToObject(props, "query");
-            cJSON_AddStringToObject(q, "type", "STRING");
-            cJSON_AddStringToObject(q, "description", "Optional song title or artist keyword.");
-            cJSON_AddItemToArray(fn_array, fn);
-        }
-        // 2. music_radio(station?)
-        {
-            cJSON* fn = cJSON_CreateObject();
-            cJSON_AddStringToObject(fn, "name", "music_radio");
-            cJSON_AddStringToObject(fn, "description",
-                                    "Play live Internet Radio. Optional `station` name or 1-based number.");
-            cJSON* p     = cJSON_AddObjectToObject(fn, "parameters");
-            cJSON_AddStringToObject(p, "type", "OBJECT");
-            cJSON* props = cJSON_AddObjectToObject(p, "properties");
-            cJSON* st    = cJSON_AddObjectToObject(props, "station");
-            cJSON_AddStringToObject(st, "type", "STRING");
-            cJSON_AddStringToObject(st, "description", "Optional radio station name or index.");
-            cJSON_AddItemToArray(fn_array, fn);
-        }
-        // 3. music_control(action)
-        {
-            cJSON* fn = cJSON_CreateObject();
-            cJSON_AddStringToObject(fn, "name", "music_control");
-            cJSON_AddStringToObject(fn, "description",
-                                    "Control music playback: pause, resume, next, prev, or stop.");
-            cJSON* p     = cJSON_AddObjectToObject(fn, "parameters");
-            cJSON_AddStringToObject(p, "type", "OBJECT");
-            cJSON* props = cJSON_AddObjectToObject(p, "properties");
-            cJSON* act   = cJSON_AddObjectToObject(props, "action");
-            cJSON_AddStringToObject(act, "type", "STRING");
-            cJSON_AddStringToObject(act, "description", "One of: pause, resume, next, prev, stop.");
-            cJSON* req = cJSON_AddArrayToObject(p, "required");
-            cJSON_AddItemToArray(req, cJSON_CreateString("action"));
-            cJSON_AddItemToArray(fn_array, fn);
-        }
-        // 4. set_volume(level?, delta?)
-        {
-            cJSON* fn = cJSON_CreateObject();
-            cJSON_AddStringToObject(fn, "name", "set_volume");
-            cJSON_AddStringToObject(fn, "description",
-                                    "Set speaker volume (`level` 10..100) or relative change (`delta` -30..+30).");
-            cJSON* p     = cJSON_AddObjectToObject(fn, "parameters");
-            cJSON_AddStringToObject(p, "type", "OBJECT");
-            cJSON* props = cJSON_AddObjectToObject(p, "properties");
-            cJSON* lv    = cJSON_AddObjectToObject(props, "level");
-            cJSON_AddStringToObject(lv, "type", "INTEGER");
-            cJSON* dl    = cJSON_AddObjectToObject(props, "delta");
-            cJSON_AddStringToObject(dl, "type", "INTEGER");
-            cJSON_AddItemToArray(fn_array, fn);
-        }
+        using namespace voice_skill_detail;
+        cJSON* props = nullptr;
+
+        begin_tool(fn_array, "music_play", "Play SD music by song/artist `query`, or random track if `random`=true.",
+                   props);
+        add_prop(props, "query", "STRING", "Optional song or artist keywords.");
+        add_prop(props, "random", "BOOLEAN", "Set true to play a random song.");
+
+        begin_tool(fn_array, "music_radio", "Play live Internet Radio by optional `station` name or 1-based number.",
+                   props);
+        add_prop(props, "station", "STRING", "Station name or index.");
+
+        cJSON* p_ctrl = begin_tool(
+            fn_array, "music_control",
+            "Control playback: pause, resume, next, prev, stop, random, restart, shuffle_on, shuffle_off, repeat_on, "
+            "repeat_off, info (current song).",
+            props);
+        add_prop(props, "action", "STRING", "Playback action.");
+        add_required(p_ctrl, "action");
+
+        begin_tool(fn_array, "set_volume", "Set speaker volume (`level` 10..100) or relative `delta` (-30..+30).",
+                   props);
+        add_prop(props, "level", "INTEGER");
+        add_prop(props, "delta", "INTEGER");
     }
 
-    std::string promptSummary() const override
-    {
-        return "Music library (" + MusicEngine::instance().listSummary() + ")";
-    }
+    std::string promptSummary() const override { return "Music (" + MusicEngine::instance().listSummary() + ")"; }
 
     bool handleTool(const std::string& name, const cJSON* args, std::string& out_msg) override
     {
+        using namespace voice_skill_detail;
         auto& music = MusicEngine::instance();
-        auto str_arg = [&](const char* key) -> std::string {
-            if (!args || !cJSON_IsObject(args)) return "";
-            cJSON* v = cJSON_GetObjectItem(args, key);
-            return (v && cJSON_IsString(v) && v->valuestring) ? std::string(v->valuestring) : "";
-        };
 
         if (name == "music_play") {
-            out_msg = music.play(str_arg("query"));
+            out_msg = arg_bool(args, "random") ? music.playRandom() : music.play(arg_str(args, "query"));
             return true;
         }
         if (name == "music_radio") {
-            out_msg = music.playRadio(str_arg("station"));
+            out_msg = music.playRadio(arg_str(args, "station"));
             return true;
         }
         if (name == "music_control") {
-            std::string act = str_arg("action");
+            const std::string act = arg_str(args, "action");
             if (act == "pause") out_msg = music.pause();
             else if (act == "resume") out_msg = music.resume();
             else if (act == "next") out_msg = music.nextTrack();
             else if (act == "prev") out_msg = music.prevTrack();
             else if (act == "stop") out_msg = music.stopPlayback();
+            else if (act == "random") out_msg = music.playRandom();
+            else if (act == "restart") out_msg = music.restartTrack();
+            else if (act == "shuffle_on") out_msg = music.setShuffle(true);
+            else if (act == "shuffle_off") out_msg = music.setShuffle(false);
+            else if (act == "repeat_on") out_msg = music.setRepeat(true);
+            else if (act == "repeat_off") out_msg = music.setRepeat(false);
+            else if (act == "info") out_msg = music.nowPlayingInfo();
             else out_msg = "Unknown music action";
             return true;
         }
         if (name == "set_volume") {
-            int level = -1;
-            int delta = 0;
+            int level = -1, delta = 0;
             if (args && cJSON_IsObject(args)) {
                 if (cJSON* jl = cJSON_GetObjectItem(args, "level"); jl && cJSON_IsNumber(jl)) level = jl->valueint;
                 if (cJSON* jd = cJSON_GetObjectItem(args, "delta"); jd && cJSON_IsNumber(jd)) delta = jd->valueint;
@@ -190,4 +195,91 @@ public:
         }
         return st;
     }
+};
+
+/**
+ * @brief Silent Robot Body & Dance skill (proves multi-skill IVoiceSkill extensibility).
+ * Lets the user say "stop moving", "don't dance", "dance", "look left/right/up", "nod", "shake", "center".
+ */
+class RobotVoiceSkill : public IVoiceSkill {
+public:
+    explicit RobotVoiceSkill(std::function<void(bool)> on_set_dance) : _on_set_dance(std::move(on_set_dance)) {}
+
+    void start() override {}
+    void stop() override {}
+
+    void appendToolsJson(cJSON* fn_array) const override
+    {
+        using namespace voice_skill_detail;
+        cJSON* props = nullptr;
+        cJSON* p     = begin_tool(
+            fn_array, "robot_control",
+            "Control robot movement/dance: dance_on, dance_off (stop moving), center, look_left, look_right, look_up, "
+            "nod, shake.",
+            props);
+        add_prop(props, "action", "STRING", "Movement action.");
+        add_required(p, "action");
+    }
+
+    std::string promptSummary() const override { return "Robot movement & dance control"; }
+
+    bool handleTool(const std::string& name, const cJSON* args, std::string& out_msg) override
+    {
+        if (name != "robot_control") return false;
+
+        const std::string act = voice_skill_detail::arg_str(args, "action");
+        auto& motion          = GetStackChan().motion();
+
+        if (act == "dance_on") {
+            if (_on_set_dance) _on_set_dance(true);
+            out_msg = "Dancing enabled";
+            return true;
+        }
+        if (act == "dance_off") {
+            if (_on_set_dance) _on_set_dance(false);
+            motion.moveWithSpeed(0, 0, 500);
+            out_msg = "Stopped moving (dance disabled)";
+            return true;
+        }
+        if (act == "center") {
+            motion.moveWithSpeed(0, 0, 500);
+            out_msg = "Head centered";
+            return true;
+        }
+        if (act == "look_left") {
+            motion.moveWithSpeed(350, 0, 450);
+            out_msg = "Looking left";
+            return true;
+        }
+        if (act == "look_right") {
+            motion.moveWithSpeed(-350, 0, 450);
+            out_msg = "Looking right";
+            return true;
+        }
+        if (act == "look_up") {
+            motion.moveWithSpeed(0, 260, 450);
+            out_msg = "Looking up";
+            return true;
+        }
+        if (act == "nod") {
+            motion.moveWithSpeed(0, 200, 600);
+            out_msg = "Nodded yes";
+            return true;
+        }
+        if (act == "shake") {
+            motion.moveWithSpeed(220, 0, 600);
+            out_msg = "Shook head";
+            return true;
+        }
+
+        out_msg = "Unknown robot action";
+        return true;
+    }
+
+    void setPausedForVoice(bool /*paused*/) override {}
+    size_t popAudio24k(int16_t* /*out*/, size_t /*max_samples*/) override { return 0; }
+    VoiceSkillStatus getStatus() const override { return VoiceSkillStatus{}; }
+
+private:
+    std::function<void(bool)> _on_set_dance;
 };
