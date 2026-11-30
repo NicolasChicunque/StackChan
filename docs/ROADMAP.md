@@ -9,9 +9,13 @@ Public-first engineering roadmap for the StackChan modular firmware (`main` bran
 ## Completed Milestones
 
 - **Custom Community App Store (`APP.CENTER` + CI/CD):** Live via [GitHub Releases](https://github.com/NicolasChicunque/StackChan/releases) with **Community / Official** toggle, HTTPS cert bundle + 302 redirect handling, modular CMake flags (`STACKCHAN_ENABLE_APP_*`), `*-ota.bin` (Wi-Fi) and `*-merged.bin` (M5Burner) artifacts, and `/sd/apps/` offline SD caching.
+- **Voice OS v2 (`VOICE` + Modular `IVoiceSkill` + Offline Wake Word):** Half-duplex Gemini Live voice assistant with local VAD, `SLEEP` offline wake word (built-in WakeNet9L or custom `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`), and built-in voice skills with full parity across `MusicEngine` (SD/Radio), `AlarmService` (alarms/timers/stopwatch), `SpeakerWifiService` + `SpeakerUacService` (Wi-Fi/USB-C external speaker), `TvRemoteService` (multi-TV Android TV control), robot dance/motion, avatar switching, and device telemetry.
+- **Unified External Speaker (`SPEAKER`):** Wi-Fi Web App + QR + WebSocket PCM + low-latency UDP (`8765`) receiver alongside native USB-C OTG UAC2 (`StackChan Speaker`) with real-time 128-pt FFT lip-sync, 8-band EQ, reactive servo dance, and RGB LED feedback.
+- **Direct Wi-Fi Multi-TV Android TV Remote (`TV` + `VOICE` `TvVoiceSkill`):** Native ESP32-S3 Android TV Remote Protocol v2 over LAN TLS (`6467` Polo pairing + `6466` control, zero PC/server) supporting up to 6 saved TVs, mDNS TV discovery, on-screen 6-char Hex PIN pairing, tactile D-Pad/media/app launcher UI, ADB installed-app sync, `/sd/config/tv_apps.txt`, and hands-free Gemini voice commands (`tv_control`).
 - **Unified `GEMINI` + Auto-Attach MCP Bridge:** Native ESP32-S3 Gemini Live WebSocket voice assistant with dual-avatar UI (`FREE` / `AGENT $`), voice & pitch selector with live preview, `pause_listening` voice mute tool, on-screen MCP onboarding, and seamless handoff to Antigravity IDE.
-- **3×3 Scrollable Launcher & Unified Top Status Bar:** Clean scrollable app grid, global `Home` + info + `[- VOL +]` top bar, and global Avatar Style setting in `SETUP`.
-- **MicroSD Personalization (`/sd/avatars/` & `/sd/config/`):** Custom LVGL v9 `.bin` sprite support ([`docs/CUSTOM_AVATARS.md`](CUSTOM_AVATARS.md)) with classic vector face fallback, plus organized `/sd/music/`, `/sd/config/`, and `/sd/apps/` folders.
+- **3×3 Scrollable Launcher & Unified Top Status Bar:** Clean scrollable app grid, global `Home` + info + `[- VOL +]` top bar, and global Avatar Style setting (`Classic`, `Custom`, `Full Face`) in `SETUP`.
+- **MicroSD Personalization (`/sd/avatars/`, `/sd/avatars_full/` & `/sd/config/`):** Custom LVGL v9 `.bin` sprite support and edge-to-edge full-screen `320×240` portraits ([`docs/CUSTOM_AVATARS.md`](CUSTOM_AVATARS.md), `convert_avatars_full.py`) with classic vector face fallback, plus organized `/sd/music/`, `/sd/config/`, and `/sd/apps/` folders.
+- **Desktop LVGL 9.5 UI Simulator & Fast `ccache` Builds:** Native Windows/Linux/macOS 320×240 SDL2 simulator (`firmware/sim/`) and modular `ccache` build helper (`firmware/scripts/fast_build.ps1`).
 - **Community Labs Pack (12 Apps):** Modular pack available in `APP.CENTER` (`FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL`).
 
 ---
@@ -30,6 +34,6 @@ Make more use of the CoreS3 + StackChan body sensors across existing and Labs ap
 | --- | --- |
 | **3-Zone Capacitive Head Touch** | `MUSIC`: tap = play/pause, swipe L/R = prev/next. `COMPANION`: petting interaction. |
 | **NFC Reader / Writer** | Tap NFC tags to launch radio stations, playlists, alarms, or Smart Home webhooks. |
-| **Camera + Ambient Light** | Auto-dim backlight in dark rooms (`ALARM` Night mode auto-trigger), desk presence detection in `HEALTH`. |
+| **Camera + Ambient Light** | On-demand "look at TV" vision (`GC0308` JPEG + servo TV angle calibration -> Gemini Live for `TV`/`VOICE` Phase 2), auto-dim backlight in dark rooms (`ALARM` Night mode), desk presence in `HEALTH`. |
 | **9-Axis IMU** | Shake-to-shuffle in `MUSIC` and richer gesture triggers in `GAMES`. |
 | **IR Blaster & RGB LEDs** | Expanded IR remote profiles in `HOME` and ambient timer/notification LED feedback. |

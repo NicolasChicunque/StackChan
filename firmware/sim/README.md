@@ -7,7 +7,7 @@ Iterate on LVGL screens, buttons, layouts, QR codes, and status bar offsets in *
 ## Quick Start (Windows)
 
 ```powershell
-# Launch interactive simulator (Launcher + Avatar + Sandbox + Setup)
+# Launch interactive simulator (Launcher + Music + Alarm + Gemini + Speaker + Voice + Avatar + Setup)
 .\firmware\sim\run_sim.ps1
 
 # Boot directly into your UI Sandbox screen

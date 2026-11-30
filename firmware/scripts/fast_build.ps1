@@ -14,7 +14,7 @@
   .\fast_build.ps1 -App speaker -DryRun
 #>
 param(
-    [ValidateSet("", "music", "alarm", "gemini", "mcp", "speaker", "fx", "health", "games", "deck", "nfc", "home", "calendar", "english", "trakt", "files", "companion", "sentinel")]
+    [ValidateSet("", "music", "alarm", "gemini", "mcp", "speaker", "voice", "tv", "fx", "health", "games", "deck", "nfc", "home", "calendar", "english", "trakt", "files", "companion", "sentinel")]
     [string]$App = "",
 
     [ValidateSet("suite", "labs", "minimal")]
@@ -37,11 +37,11 @@ $IdfPath      = if ($env:IDF_PATH) { $env:IDF_PATH } else { "C:\Users\Nicolas\xs
 $IdfToolsPath = if ($env:IDF_TOOLS_PATH) { $env:IDF_TOOLS_PATH } else { "C:\Users\Nicolas\xs-dev\espressif-tools-6.1" }
 
 $AllApps = @(
-    "MUSIC", "ALARM", "GEMINI", "MCP", "SPEAKER",
+    "MUSIC", "ALARM", "GEMINI", "MCP", "SPEAKER", "VOICE", "TV",
     "FX", "HEALTH", "GAMES", "DECK", "NFC", "HOME",
     "CALENDAR", "ENGLISH", "TRAKT", "FILES", "COMPANION", "SENTINEL"
 )
-$SuiteApps = @("MUSIC", "ALARM", "GEMINI", "MCP", "SPEAKER")
+$SuiteApps = @("MUSIC", "ALARM", "GEMINI", "MCP", "SPEAKER", "VOICE", "TV")
 $LabsApps  = @("FX", "HEALTH", "GAMES", "DECK", "NFC", "HOME", "CALENDAR", "ENGLISH", "TRAKT", "FILES", "COMPANION", "SENTINEL")
 
 $EnabledApps = @()

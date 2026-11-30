@@ -30,20 +30,20 @@ To stay comfortably inside the ESP32-S3 OTA partition limit, custom apps are com
 
 | Pack | Flags |
 | --- | --- |
-| **Community Suite** *(default)* | `-DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=ON -DSTACKCHAN_ENABLE_APP_GEMINI=ON -DSTACKCHAN_ENABLE_APP_MCP=ON -DSTACKCHAN_ENABLE_APP_SPEAKER=ON -DSTACKCHAN_ENABLE_APP_VOICE=ON` |
-| **Community Labs Pack (12 Apps)** | Set the 4 flags above to `OFF` and enable `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL` |
+| **Community Suite** *(default)* | `-DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=ON -DSTACKCHAN_ENABLE_APP_GEMINI=ON -DSTACKCHAN_ENABLE_APP_MCP=ON -DSTACKCHAN_ENABLE_APP_SPEAKER=ON -DSTACKCHAN_ENABLE_APP_VOICE=ON -DSTACKCHAN_ENABLE_APP_TV=ON` |
+| **Community Labs Pack (12 Apps)** | Set all 7 flags above to `OFF` and enable `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL` |
 | **Standalone App** | Enable only one `STACKCHAN_ENABLE_APP_<NAME>=ON` and set the rest to `OFF` |
 
 Example building **Music Player** standalone:
 
 ```bash
-idf.py -DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=OFF -DSTACKCHAN_ENABLE_APP_GEMINI=OFF -DSTACKCHAN_ENABLE_APP_MCP=OFF build
+idf.py -DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=OFF -DSTACKCHAN_ENABLE_APP_GEMINI=OFF -DSTACKCHAN_ENABLE_APP_MCP=OFF -DSTACKCHAN_ENABLE_APP_SPEAKER=OFF -DSTACKCHAN_ENABLE_APP_VOICE=OFF -DSTACKCHAN_ENABLE_APP_TV=OFF build
 ```
 
 ## Built-in Apps
 
 - **Stock M5Stack:** `AI.AGENT`, `AVATAR`, `ESPNOW.REMOTE`, `APP.CENTER` *(with Community/Official store toggle & SD cache)*, `EZDATA`, `DANCE`, `SETUP`
-- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `VOICE` (Half-duplex Voice OS with Gemini Live chat, local VAD, `SLEEP` offline Wake Word via built-in WakeNet9L or `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`, and extensible `IVoiceSkill` modules including `MusicEngine` & robot dance/motion control)
+- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `TV` (Direct Wi-Fi Android TV / Google TV Remote Protocol v2 with mDNS scan, 6-char Hex PIN pairing, D-Pad/media remote & quick app launchers), `VOICE` (Half-duplex Voice OS with Gemini Live chat, local VAD, `SLEEP` offline Wake Word via built-in WakeNet9L or `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`, and extensible `IVoiceSkill` modules with full parity: `AlarmService` alarms/timers/stopwatch/tones, `SpeakerWifiService` + `SpeakerUacService` Wi-Fi/USB-C external speaker, `MusicEngine` SD/radio, `TvRemoteService` Android TV voice control, robot dance/motion & device battery/brightness telemetry)
 - **Community Labs Pack:** `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL`
 
 ## Fast Local Iteration (Desktop UI Simulator & ccache Builds)
@@ -64,7 +64,8 @@ See [`sim/README.md`](sim/README.md) for keyboard shortcuts and prototyping tips
 Use [`scripts/fast_build.ps1`](scripts/fast_build.ps1) to automatically enable `ccache`, build only the app you are working on in its own build directory, and flash only the app partition (`app-flash` at `921600` baud):
 
 ```powershell
-.\scripts\fast_build.ps1 -App music -Flash -Port COM3
+.\scripts\fast_build.ps1 -App voice -Flash -Port COM3
+.\scripts\fast_build.ps1 -App tv -Flash -Port COM3
 .\scripts\fast_build.ps1 -Pack suite -Flash -Monitor
 .\scripts\fast_build.ps1 -Pack minimal
 ```

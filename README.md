@@ -3,7 +3,7 @@
 # StackChan Community Suite
 
 **Modular open-source firmware for M5Stack StackChan (CoreS3 / ESP32-S3)**  
-*Offline Music & Radio · Alarm Clock · Gemini Live + Auto-Attach MCP · Custom Community App Store*
+*Voice OS (Gemini + Wake Word + Skills) · Wi-Fi & USB-C Speaker · Android TV Remote · Offline Music & Radio · Alarm Clock · Custom App Store*
 
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v6.1-E7352C?logo=espressif&logoColor=white)](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/index.html)
 [![Hardware](https://img.shields.io/badge/Hardware-M5Stack%20CoreS3-0071C5)](https://docs.m5stack.com/en/StackChan)
@@ -20,10 +20,13 @@
 
 ## What's Included
 
-Built on top of the official M5Stack StackChan firmware (preserving `AI.AGENT`, `AVATAR`, `DANCE`, `ESPNOW.REMOTE`, `EZDATA`, and `SETUP`), **Community Suite** adds a scrollable 3×3 launcher, a unified top status bar (**Home** + info + **`[- VOL +]`**), MicroSD custom avatars, and four flagship apps:
+Built on top of the official M5Stack StackChan firmware (preserving `AI.AGENT`, `AVATAR`, `DANCE`, `ESPNOW.REMOTE`, `EZDATA`, and `SETUP`), **Community Suite** adds a scrollable 3×3 launcher, a unified top status bar (**Home** + info + **`[- VOL +]`**), MicroSD custom & full-screen `320×240` avatars, and seven flagship apps alongside **`APP.CENTER`**:
 
 | App | Highlights |
 | --- | --- |
+| **`VOICE`** | Hands-free **Voice OS** powered by Gemini Live + local VAD + offline Wake Word `SLEEP` mode (built-in WakeNet9L or custom `/sd/config/voice.txt` + MultiNet7) with extensible `IVoiceSkill` control over Music/Radio, Alarms/Timers/Stopwatch, Wi-Fi/USB-C Speaker, Multi-TV Android TV control, Robot Dance/Motion, Avatar switching, and device telemetry. |
+| **`SPEAKER`** | Unified **Wi-Fi** (Web App + QR + WebSocket PCM + low-latency UDP `8765`) and native **USB-C OTG UAC2** (`StackChan Speaker`) external speaker with real-time 128-pt FFT lip-sync, 8-band EQ, reactive servo dance, and RGB LED feedback. |
+| **`TV`** | Direct Wi-Fi **Multi-TV Android TV / Google TV Remote** (Protocol v2 over LAN TLS, zero PC/server) supporting up to 6 saved TVs, mDNS discovery, on-screen 6-char Hex PIN pairing, tactile D-Pad/media UI, ADB app sync, and `/sd/config/tv_apps.txt` launchers. |
 | **`MUSIC`** | Offline `.mp3`/`.wav` player from MicroSD (PSRAM index for 1,000+ tracks), live HTTP/HTTPS Internet Radio, and a built-in **Web Remote + QR code** with Wi-Fi MP3 upload. |
 | **`ALARM`** | RTC-backed Alarm Clock, Countdown Timer, and Stopwatch with laps, synthesized + MicroSD `.mp3` ringtones, background wake service, Nightstand mode, pet-to-snooze, and shake-to-stop. |
 | **`GEMINI`** | Direct **Gemini Live API** voice assistant over Wi-Fi (`WSS`, no PC required) with hands-free adaptive VAD, voice & pitch presets, plus **Auto-Attach MCP** to escalate coding/workspace tasks to an optional PC host ([architecture](docs/stackchan-mcp-flow.svg)). |
@@ -86,7 +89,7 @@ python3 ./fetch_repos.py
 idf.py set-target esp32s3 && idf.py build flash
 ```
 
-See [firmware/README.md](firmware/README.md) for modular `STACKCHAN_ENABLE_APP_*` CMake flags, `merge-bin` commands, and host-side tests.
+See [firmware/README.md](firmware/README.md) for modular `STACKCHAN_ENABLE_APP_*` CMake flags, `ccache` fast builds, the LVGL desktop UI simulator, `merge-bin` commands, and host-side tests.
 
 ---
 
@@ -96,11 +99,14 @@ Format a microSD card as **FAT32** (mounted at `/sd`). Everything is optional �
 
 | Path on MicroSD | Purpose |
 | --- | --- |
-| `/sd/music/` *(or `/sd/`)* | `.mp3` and `.wav` files for **`MUSIC`** and **`ALARM`** ringtones (scanned recursively). |
-| `/sd/config/gemini.txt` | Free Google AI Studio API key for **`GEMINI`** (cached to NVS; optional line 2: model ID, line 3: voice). |
-| `/sd/config/radio.txt` | Custom Internet Radio stations (`Name|StreamURL`, one per line). |
+| `/sd/music/` *(or `/sd/`)* | `.mp3` and `.wav` files for **`MUSIC`**, **`VOICE`**, and **`ALARM`** ringtones (scanned recursively). |
+| `/sd/config/gemini.txt` | Free Google AI Studio API key for **`GEMINI`** & **`VOICE`** (cached to NVS; optional line 2: model ID, line 3: voice). |
+| `/sd/config/voice.txt` | Optional custom offline wake phrase & idle timeout settings for **`VOICE`** (pair with `/sd/models/srmodels_mn7_en.bin`). |
+| `/sd/config/radio.txt` | Custom Internet Radio stations (`Name|StreamURL`, one per line) for **`MUSIC`** & **`VOICE`**. |
+| `/sd/config/tv_apps.txt` | Custom Android TV app launchers (`Label|PackageOrURL`, one per line) for **`TV`** & **`VOICE`**. |
 | `/sd/config/store.txt` | Optional custom JSON catalog URL override for **`APP.CENTER`**. |
-| `/sd/avatars/avatar_*.bin` | Custom LVGL v9 character sprites (enable in `SETUP → Avatar Style`). See [docs/CUSTOM_AVATARS.md](docs/CUSTOM_AVATARS.md). |
+| `/sd/avatars/avatar_*.bin` | Custom LVGL v9 character sprites (enable **Custom** in `SETUP → Avatar Style`). See [docs/CUSTOM_AVATARS.md](docs/CUSTOM_AVATARS.md). |
+| `/sd/avatars_full/avatar_*.bin` | Full-screen `320×240` RGB565 portraits (enable **Full Face** in `SETUP → Avatar Style`; convert with `firmware/scripts/convert_avatars_full.py`). |
 | `/sd/apps/` | Cached `.bin` firmwares for offline switching in **`APP.CENTER`**. |
 
 *(Legacy root paths `/sd/gemini.txt`, `/sd/radio.txt`, and `/sd/store.txt` are also supported.)*
@@ -111,10 +117,12 @@ Format a microSD card as **FAT32** (mounted at `/sd`). Everything is optional �
 
 | Guide | Description |
 | --- | --- |
-| [firmware/README.md](firmware/README.md) | ESP-IDF v6.1 build setup, modular CMake app flags, `merge-bin` for M5Burner, and unit tests. |
-| [docs/CUSTOM_AVATARS.md](docs/CUSTOM_AVATARS.md) | Convert PNG sprites to LVGL v9 `.bin` files and load them from `/sd/avatars/`. |
+| [firmware/README.md](firmware/README.md) | ESP-IDF v6.1 build setup, modular CMake app flags, `fast_build.ps1`, `merge-bin` for M5Burner, and unit tests. |
+| [firmware/sim/README.md](firmware/sim/README.md) | 320×240 LVGL 9.5 + SDL2 desktop UI simulator for ~2 s UI iteration without flashing hardware. |
+| [docs/CUSTOM_AVATARS.md](docs/CUSTOM_AVATARS.md) | Convert PNG/JPG portraits to LVGL v9 `.bin` files for `/sd/avatars/` and full-screen `/sd/avatars_full/`. |
 | [host/stackchan-mcp/HOST_SERVER_INSTALL_GUIDE.md](host/stackchan-mcp/HOST_SERVER_INSTALL_GUIDE.md) | Optional PC host bridge connecting StackChan's **`GEMINI`** app to Antigravity IDE. |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Completed milestones, hardware sensor ideas, and upcoming improvements. |
+| [docs/CUSTOM_APP_STORE_ROADMAP.md](docs/CUSTOM_APP_STORE_ROADMAP.md) | Architecture of the zero-backend Community App Store and GitHub Actions CI/CD pipeline. |
 | [store/apps.json](store/apps.json) | Live JSON catalog consumed by **`APP.CENTER`**. |
 
 ---
