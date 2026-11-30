@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 #include "app_voice.h"
+#include "alarm_voice_skill.h"
+#include "speaker_voice_skill.h"
+#include "tv_voice_skill.h"
 
 #include <apps/common/common.h>
 #include <apps/common/community_helpers.h>
@@ -222,15 +225,31 @@ void AppVoice::onOpen()
     // 2. Load global custom avatar sprites & allocate PSRAM buffers
     _img_avatar_calm  = assets::get_image("avatar_calm_music.bin");
     _img_avatar_happy = assets::get_image("avatar_happy_music.bin");
+    _full_imgs_loaded = false;
+    _shown_full_idx   = -1;
+    if (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace) {
+        static constexpr const char* kFullNames[6] = {
+            "avatar_calm.bin",   "avatar_thinking.bin", "avatar_happy.bin",
+            "avatar_sleepy.bin", "avatar_shy.bin",      "avatar_pouty.bin",
+        };
+        for (int i = 0; i < 6; ++i) {
+            _full_imgs[i] = assets::get_avatar_image(kFullNames[i], true, &_full_is_native[i]);
+        }
+        _full_imgs_loaded = true;
+    }
     _capture_ring.allocate(CAPTURE_RING_SAMPLES);
     _tts_ring.allocate(TTS_RING_SAMPLES);
     _b64_decode_buf = static_cast<uint8_t*>(heap_caps_malloc(B64_DECODE_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     _b64_decode_cap = _b64_decode_buf ? B64_DECODE_CAP : 0;
     _mic_b64_buf    = static_cast<uint8_t*>(heap_caps_malloc(4400, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
-    // 3. Register & start pluggable background skills (add Alarm/Timer/Speaker/etc. here later!)
+    // 3. Register skills in priority order (urgent Alarm/Timer > External Speaker > Music > Android TV > Robot)
     _skills.clear();
+    _skills.push_back(std::make_unique<AlarmVoiceSkill>());
+    _skills.push_back(std::make_unique<SpeakerVoiceSkill>(
+        [this](bool en) { _dance_enabled.store(en); }, [this]() { return _dance_enabled.load(); }));
     _skills.push_back(std::make_unique<MusicVoiceSkill>());
+    _skills.push_back(std::make_unique<TvVoiceSkill>());
     _skills.push_back(std::make_unique<RobotVoiceSkill>([this](bool en) { _dance_enabled.store(en); }));
     for (auto& sk : _skills) sk->start();
 
@@ -277,7 +296,7 @@ void AppVoice::onRunning()
     view::update_home_indicator();
     view::update_status_bar();
 
-    if (now - _last_anim_ms >= 80) {
+    if (now - _last_anim_ms >= 50) {
         _last_anim_ms = now;
         refresh_avatar_anim(now);
     }
@@ -394,8 +413,22 @@ void AppVoice::save_voice_config()
 /*                           Skills & Touch Input                             */
 /* -------------------------------------------------------------------------- */
 
+int AppVoice::exclusive_skill_index() const
+{
+    for (size_t i = 0; i < _skills.size(); ++i) {
+        if (_skills[i]->getStatus().needs_exclusive_speaker) return static_cast<int>(i);
+    }
+    return -1;
+}
+
 VoiceSkillStatus AppVoice::active_skill_status() const
 {
+    // Pass 1: exclusive-speaker skill wins (e.g. ringing Alarm > playing Music)
+    for (const auto& sk : _skills) {
+        VoiceSkillStatus st = sk->getStatus();
+        if (st.needs_exclusive_speaker) return st;
+    }
+    // Pass 2: silent background skill telemetry (e.g. armed Alarm / running Timer)
     for (const auto& sk : _skills) {
         VoiceSkillStatus st = sk->getStatus();
         if (st.active) return st;
@@ -403,9 +436,22 @@ VoiceSkillStatus AppVoice::active_skill_status() const
     return VoiceSkillStatus{};
 }
 
+void AppVoice::tick_skills()
+{
+    for (auto& sk : _skills) sk->tick();
+}
+
 void AppVoice::pause_skills_for_voice(bool paused)
 {
     for (auto& sk : _skills) sk->setPausedForVoice(paused);
+}
+
+void AppVoice::sync_skill_speaker_ownership()
+{
+    const int owner = exclusive_skill_index();
+    for (size_t i = 0; i < _skills.size(); ++i) {
+        _skills[i]->setPausedForVoice(owner >= 0 && static_cast<int>(i) != owner);
+    }
 }
 
 void AppVoice::on_user_touch(const char* source)
@@ -508,10 +554,12 @@ void AppVoice::spk_task_loop()
 {
     auto* codec = Board::GetInstance().GetAudioCodec();
     std::vector<int16_t> chunk(480);  // 20 ms @ 24 kHz
+    uint32_t idle_ticks = 0;
 
     while (_spk_running.load()) {
         if (!_speaker_allowed.load()) {
             _tts_rms.store(0);
+            idle_ticks = 0;
             vTaskDelay(std::max<TickType_t>(2, pdMS_TO_TICKS(20)));
             continue;
         }
@@ -519,6 +567,7 @@ void AppVoice::spk_task_loop()
         // Priority 1: Chime / Gemini TTS
         size_t got = _tts_ring.pop(chunk.data(), chunk.size());
         if (got > 0) {
+            idle_ticks = 0;
             if (got < chunk.size()) std::fill(chunk.begin() + got, chunk.end(), 0);
             int64_t sum_sq = 0;
             for (size_t i = 0; i < got; ++i) sum_sq += static_cast<int64_t>(chunk[i]) * chunk[i];
@@ -532,13 +581,14 @@ void AppVoice::spk_task_loop()
         }
         _tts_rms.store(0);
 
-        // Priority 2: Active background skill audio (Music/Radio)
+        // Priority 2: Active background skill audio (Alarm / Speaker / Music / Radio)
         size_t sgot = 0;
         for (auto& sk : _skills) {
             sgot = sk->popAudio24k(chunk.data(), chunk.size());
             if (sgot > 0) break;
         }
         if (sgot > 0) {
+            idle_ticks = 0;
             if (sgot < chunk.size()) std::fill(chunk.begin() + sgot, chunk.end(), 0);
             if (codec) {
                 if (!codec->output_enabled()) codec->EnableOutput(true);
@@ -547,6 +597,10 @@ void AppVoice::spk_task_loop()
             continue;
         }
 
+        if (codec && codec->output_enabled() && ++idle_ticks >= 40) {
+            codec->EnableOutput(false);
+            idle_ticks = 0;
+        }
         vTaskDelay(std::max<TickType_t>(2, pdMS_TO_TICKS(20)));
     }
 
@@ -606,10 +660,13 @@ bool AppVoice::send_setup_message()
         "Always reply in the user's spoken language. "
         "For general questions, advice, explanations, jokes, or casual chat, converse naturally and helpfully "
         "in 2 to 4 concise spoken sentences (like a smart companion). "
-        "When the user asks to control music, radio, random/shuffle/repeat, playback, volume, or robot movement/dance "
-        "(e.g., stop moving, don't dance, dance, look around), IMMEDIATELY call the matching tool and confirm in ONE "
-        "short sentence. If a requested song or action is unavailable, briefly say why. "
-        "Available services: " +
+        "When the user asks to control music, radio, stations, random/shuffle/repeat, playback, volume, external "
+        "speaker (Wi-Fi web/UDP or USB-C PC speaker), Android TV / television (power, volume, mute, navigation, "
+        "play/pause, open YouTube/Netflix/Prime/Disney+/Spotify/etc., search YouTube, type text, TV status), alarms, "
+        "countdown timers, stopwatch, local time, device battery/charging/Wi-Fi/brightness/avatar style "
+        "(classic/custom/full), or robot movement/dance (e.g., stop moving, dance), IMMEDIATELY call the matching tool "
+        "and confirm in ONE short sentence. If a requested song or action is unavailable, briefly say why. Available "
+        "services: " +
         skills_ctx + ".";
     cJSON_AddStringToObject(part0, "text", sys.c_str());
     cJSON_AddItemToArray(parts, part0);
@@ -787,10 +844,24 @@ bool AppVoice::execute_pending_tools()
     for (const auto& tc : batch) {
         cJSON* parsed_args = tc.args_json.empty() ? nullptr : cJSON_Parse(tc.args_json.c_str());
         std::string result = "Unsupported command";
-        for (auto& sk : _skills) {
-            if (sk->handleTool(tc.name, parsed_args, result)) break;
+        int handled_idx    = -1;
+        bool was_exclusive = false;
+        for (size_t i = 0; i < _skills.size(); ++i) {
+            const bool prev_excl = _skills[i]->getStatus().needs_exclusive_speaker;
+            if (_skills[i]->handleTool(tc.name, parsed_args, result)) {
+                handled_idx   = static_cast<int>(i);
+                was_exclusive = prev_excl;
+                break;
+            }
         }
         if (parsed_args) cJSON_Delete(parsed_args);
+
+        // Generic audio handoff: if a skill just claimed exclusive speaker (e.g. Speaker <-> Music), stop peers cleanly
+        if (handled_idx >= 0 && !was_exclusive && _skills[handled_idx]->getStatus().needs_exclusive_speaker) {
+            for (size_t i = 0; i < _skills.size(); ++i) {
+                if (static_cast<int>(i) != handled_idx) _skills[i]->deactivateAudio();
+            }
+        }
 
         mclog::tagInfo(TAG, "Tool {} -> {}", tc.name, result);
         cJSON* item = cJSON_CreateObject();
@@ -838,12 +909,21 @@ AppVoice::ListenResult AppVoice::run_listening_phase(bool app_was_paused)
                                        ? APP_RESUME_WAIT_MS
                                        : static_cast<uint32_t>(sanitize_timeout(_listen_timeout_s)) * 1000U;
     const uint32_t t_wait0 = GetHAL().millis();
+    const int prev_owner   = app_was_paused ? exclusive_skill_index() : -1;
     int noise_floor        = 120;
     int trig_hits          = 0;
     bool detected          = false;
 
     // Phase A: Local VAD wait (0 bytes sent to Gemini while silent; keeps 300 ms pre-roll)
     while (_net_running.load() && !_closing.load()) {
+        tick_skills();
+        const int cur_owner = exclusive_skill_index();
+        if (cur_owner >= 0 && (prev_owner < 0 || cur_owner < prev_owner)) {
+            // Urgent higher-priority skill (e.g. Alarm/Timer ringing) interrupts listening
+            _wake_engine.setMode(VoiceWakeEngine::Mode::Paused);
+            return ListenResult::UrgentAudio;
+        }
+
         _capture_ring.trimToLatest(PREROLL_SAMPLES);
         const int rms = _capture_rms.load();
 
@@ -983,7 +1063,7 @@ bool AppVoice::run_thinking_and_speaking()
 void AppVoice::enter_app_running()
 {
     _wake_engine.setMode(VoiceWakeEngine::Mode::Paused);
-    pause_skills_for_voice(false);
+    sync_skill_speaker_ownership();
     _speaker_allowed.store(true);
     _touch_trigger.store(false);
     set_state(VoiceState::AppRunning);
@@ -1073,12 +1153,13 @@ void AppVoice::net_task_loop()
     set_state(VoiceState::Listening);
 
     while (_net_running.load() && !_closing.load()) {
+        tick_skills();
         const VoiceState cur = static_cast<VoiceState>(_state.load());
 
         if (cur == VoiceState::Listening) {
             ListenResult res = run_listening_phase(app_was_paused);
             if (res == ListenResult::Aborted) break;
-            if (res == ListenResult::TimeoutResumeApp) {
+            if (res == ListenResult::TimeoutResumeApp || res == ListenResult::UrgentAudio) {
                 app_was_paused = false;
                 enter_app_running();
                 continue;
@@ -1099,14 +1180,21 @@ void AppVoice::net_task_loop()
         }
 
         if (cur == VoiceState::AppRunning) {
+            sync_skill_speaker_ownership();
             if (_touch_trigger.exchange(false)) {
+                const int owner = exclusive_skill_index();
+                if (owner >= 0 && _skills[owner]->onPhysicalDismiss()) {
+                    // Urgent skill (e.g. Alarm/Timer) dismissed cleanly by 1 tap -> run SYNC
+                    sync_after_turn(app_was_paused);
+                    continue;
+                }
                 pause_skills_for_voice(true);
                 play_chime_and_settle();
                 app_was_paused = true;
                 set_state(VoiceState::Listening);
                 continue;
             }
-            if (!active_skill_status().needs_exclusive_speaker) {
+            if (exclusive_skill_index() < 0) {
                 app_was_paused = false;
                 set_state(VoiceState::Listening);
                 continue;
@@ -1116,6 +1204,12 @@ void AppVoice::net_task_loop()
         }
 
         if (cur == VoiceState::Sleep) {
+            if (exclusive_skill_index() >= 0) {
+                // Alarm/Timer started ringing while asleep -> take over speaker immediately
+                app_was_paused = false;
+                enter_app_running();
+                continue;
+            }
             if (_touch_trigger.exchange(false)) {
                 wake_from_sleep();
                 app_was_paused = false;
@@ -1199,8 +1293,18 @@ void AppVoice::update_robot_feedback(uint32_t now)
 
     auto sk = active_skill_status();
     if (st == VoiceState::AppRunning && sk.has_audio_energy) {
-        uint8_t br = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(sk.audio_level * 180.0f) + 25, 25, 200));
-        set_rgb(br / 2, 20, br);
+        if (sk.leds_enabled) {
+            uint8_t br = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(sk.audio_level * 180.0f) + 25, 25, 200));
+            if (sk.urgent) {
+                set_rgb(br, br / 2, 0);
+            } else if (sk.accent_color != 0) {
+                set_rgb(0, br, br);
+            } else {
+                set_rgb(br / 2, 20, br);
+            }
+        } else {
+            set_rgb(0, 0, 0);
+        }
 
         if (_dance_enabled.load()) {
             if ((now - _last_dance_ms) >= 580) {
@@ -1251,6 +1355,7 @@ void AppVoice::build_ui()
     style_box(_stage, COL_CARD, 16);
     lv_obj_set_style_border_width(_stage, 2, 0);
     lv_obj_set_style_border_color(_stage, lv_color_hex(COL_TEAL_DK), 0);
+    lv_obj_set_style_clip_corner(_stage, true, 0);
     lv_obj_add_event_cb(
         _stage,
         [](lv_event_t* e) { static_cast<AppVoice*>(lv_event_get_user_data(e))->on_user_touch("screen"); },
@@ -1327,6 +1432,8 @@ void AppVoice::build_ui()
             self->refresh_settings_ui();
         },
         LV_EVENT_CLICKED, this);
+
+    apply_stage_layout(stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace);
 
     // Settings Sub-View (fits 320x240 cleanly below status bar)
     _set_cont = lv_obj_create(_root_screen);
@@ -1448,6 +1555,70 @@ void AppVoice::build_ui()
         LV_EVENT_CLICKED, this);
 }
 
+void AppVoice::apply_stage_layout(bool full_face)
+{
+    _full_face_layout = full_face;
+    if (!_stage) return;
+
+    const int top_y   = view::get_status_bar_top_offset();
+    const int stage_y = top_y + 4;
+    const int bar_y   = 198;
+    const int bar_h   = 36;
+    const int stage_h = (bar_y - 6) - stage_y;
+
+    if (full_face) {
+        lv_obj_set_pos(_stage, 0, 0);
+        lv_obj_set_size(_stage, W, H);
+        lv_obj_set_style_radius(_stage, 0, 0);
+        lv_obj_set_style_bg_color(_stage, lv_color_hex(COL_BG), 0);
+        _shown_full_idx = -1;
+        if (_badge_box) {
+            lv_obj_set_pos(_badge_box, W - 96, top_y + 4);
+            lv_obj_set_style_bg_opa(_badge_box, 205, 0);
+        }
+        if (_halo_bar) lv_obj_set_pos(_halo_bar, 70, 197);
+        if (_ctx_pill) {
+            lv_obj_set_pos(_ctx_pill, 8, 204);
+            lv_obj_set_size(_ctx_pill, 248, 30);
+            lv_obj_set_style_bg_opa(_ctx_pill, 195, 0);
+            lv_obj_set_style_border_width(_ctx_pill, 1, 0);
+            lv_obj_set_style_border_color(_ctx_pill, lv_color_hex(0x334155), 0);
+        }
+        if (_btn_set) {
+            lv_obj_set_pos(_btn_set, 262, 204);
+            lv_obj_set_size(_btn_set, 50, 30);
+            lv_obj_set_style_bg_opa(_btn_set, 195, 0);
+        }
+        return;
+    }
+
+    lv_obj_set_pos(_stage, 8, stage_y);
+    lv_obj_set_size(_stage, 304, stage_h);
+    lv_obj_set_style_radius(_stage, 16, 0);
+    lv_obj_set_style_bg_color(_stage, lv_color_hex(COL_CARD), 0);
+    _shown_full_idx = -1;
+    if (_avatar_img && _img_avatar_calm.data != nullptr) {
+        stackchan::avatar::apply_avatar_fit(_avatar_img, &_img_avatar_calm, 304, stage_h - 14, false, false);
+        _avatar_happy = false;
+    }
+    if (_badge_box) {
+        lv_obj_set_pos(_badge_box, 206, 8);
+        lv_obj_set_style_bg_opa(_badge_box, LV_OPA_COVER, 0);
+    }
+    if (_halo_bar) lv_obj_set_pos(_halo_bar, 62, stage_h - 10);
+    if (_ctx_pill) {
+        lv_obj_set_pos(_ctx_pill, 8, bar_y);
+        lv_obj_set_size(_ctx_pill, 248, bar_h);
+        lv_obj_set_style_bg_opa(_ctx_pill, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(_ctx_pill, 0, 0);
+    }
+    if (_btn_set) {
+        lv_obj_set_pos(_btn_set, 262, bar_y);
+        lv_obj_set_size(_btn_set, 50, bar_h);
+        lv_obj_set_style_bg_opa(_btn_set, LV_OPA_COVER, 0);
+    }
+}
+
 void AppVoice::destroy_ui()
 {
     if (_root_screen) {
@@ -1543,7 +1714,11 @@ void AppVoice::refresh_ui(uint32_t /*now*/)
             border_w   = 4;
             badge      = "LISTENING";
             badge_bg   = COL_TEAL_DK;
-            ctx_txt    = LV_SYMBOL_VOLUME_MAX "  " + (hint.empty() ? "Speak naturally..." : hint);
+            if (sk.active && !sk.needs_exclusive_speaker && !sk.bar_text.empty()) {
+                ctx_txt = std::string(LV_SYMBOL_BELL "  ") + sk.bar_text;
+            } else {
+                ctx_txt = LV_SYMBOL_VOLUME_MAX "  " + (hint.empty() ? "Speak naturally..." : hint);
+            }
             break;
         case VoiceState::Thinking:
             border_col = COL_AMBER;
@@ -1560,21 +1735,32 @@ void AppVoice::refresh_ui(uint32_t /*now*/)
             badge_bg   = 0x1E3A8A;
             ctx_txt    = reply.empty() ? (LV_SYMBOL_VOLUME_MAX "  Speaking... (tap to stop)") : reply;
             break;
-        case VoiceState::AppRunning:
-            border_col = COL_GREEN;
-            badge      = sk.badge.empty() ? "ACTIVE" : sk.badge;
-            badge_bg   = 0x14532D;
-            badge_fg   = COL_GREEN;
-            ctx_txt    = std::string(LV_SYMBOL_AUDIO "  ") + sk.bar_text;
+        case VoiceState::AppRunning: {
+            const uint32_t acc = sk.accent_color ? sk.accent_color : COL_GREEN;
+            const bool is_usb  = (sk.badge.rfind("USB", 0) == 0);
+            const char* sym    = sk.urgent ? LV_SYMBOL_BELL
+                                           : (is_usb ? LV_SYMBOL_USB : (sk.accent_color ? LV_SYMBOL_WIFI : LV_SYMBOL_AUDIO));
+            border_col         = acc;
+            border_w           = sk.urgent ? 4 : 2;
+            badge              = sk.badge.empty() ? "ACTIVE" : sk.badge;
+            badge_bg           = sk.badge_bg ? sk.badge_bg : 0x14532D;
+            badge_fg           = acc;
+            ctx_txt            = std::string(sym) + "  " + sk.bar_text;
             break;
+        }
         case VoiceState::Sleep: {
             border_col     = COL_CARD_HI;
+            border_w       = _full_face_layout ? 0 : 2;
             badge          = "SLEEP";
             badge_bg       = COL_CARD_HI;
             badge_fg       = COL_DIM;
-            std::string ph = _wake_engine.activePhrase();
-            if (ph.empty()) ph = _wake_phrase;
-            ctx_txt = std::string(LV_SYMBOL_VOLUME_MAX "  Say \"") + ph + "\" or tap";
+            if (sk.active && !sk.needs_exclusive_speaker && !sk.bar_text.empty()) {
+                ctx_txt = std::string(LV_SYMBOL_BELL "  ") + sk.bar_text;
+            } else {
+                std::string ph = _wake_engine.activePhrase();
+                if (ph.empty()) ph = _wake_phrase;
+                ctx_txt = std::string(LV_SYMBOL_VOLUME_MAX "  Say \"") + ph + "\" or tap";
+            }
             break;
         }
         case VoiceState::Error:
@@ -1609,23 +1795,65 @@ void AppVoice::refresh_avatar_anim(uint32_t now)
 {
     if (!_root_screen || _in_settings) return;
 
-    const bool show_custom =
-        (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom && _img_avatar_calm.data != nullptr);
+    const auto style = stackchan::avatar::getAvatarStyle();
+    if (style == stackchan::avatar::AvatarStyle::FullFace && !_full_imgs_loaded) {
+        static constexpr const char* kFullNames[6] = {
+            "avatar_calm.bin",   "avatar_thinking.bin", "avatar_happy.bin",
+            "avatar_sleepy.bin", "avatar_shy.bin",      "avatar_pouty.bin",
+        };
+        for (int i = 0; i < 6; ++i) {
+            _full_imgs[i] = assets::get_avatar_image(kFullNames[i], true, &_full_is_native[i]);
+        }
+        _full_imgs_loaded = true;
+    }
+
+    const bool show_full   = (style == stackchan::avatar::AvatarStyle::FullFace && _full_imgs[0].data != nullptr);
+    const bool show_custom = (!show_full && style == stackchan::avatar::AvatarStyle::Custom &&
+                              _img_avatar_calm.data != nullptr);
+
+    if (show_full != _full_face_layout) {
+        apply_stage_layout(show_full);
+    }
 
     auto set_vis = [](lv_obj_t* o, bool show) {
         if (!o) return;
         if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     };
-    set_vis(_avatar_img, show_custom);
-    set_vis(_face_eye_l, !show_custom);
-    set_vis(_face_eye_r, !show_custom);
-    set_vis(_face_mouth, !show_custom);
+    set_vis(_avatar_img, show_full || show_custom);
+    set_vis(_face_eye_l, !show_full && !show_custom);
+    set_vis(_face_eye_r, !show_full && !show_custom);
+    set_vis(_face_mouth, !show_full && !show_custom);
 
     const VoiceState st = static_cast<VoiceState>(_state.load());
     const auto sk       = active_skill_status();
 
-    if (show_custom && _avatar_img) {
+    if (show_full && _avatar_img) {
+        // 0:calm, 1:thinking, 2:happy, 3:sleepy, 4:shy, 5:pouty
+        int idx = 0;
+        if (st == VoiceState::Sleep) {
+            idx = 3;
+        } else if (st == VoiceState::Thinking || st == VoiceState::ConnectingWifi) {
+            idx = 1;
+        } else if (st == VoiceState::Speaking) {
+            idx = (_tts_rms.load() > 450 && ((now / 260) % 2 == 0)) ? 2 : 0;
+        } else if (st == VoiceState::Listening) {
+            idx = (_capture_rms.load() > 800) ? 2 : 0;
+        } else if (st == VoiceState::AppRunning) {
+            if (sk.urgent) {
+                idx = ((now / 360) % 2 == 0) ? 5 : 2;
+            } else if (sk.has_audio_energy) {
+                idx = ((now / 320) % 2 == 0) ? 2 : 0;
+            }
+        } else if (st == VoiceState::Error || st == VoiceState::NeedKey) {
+            idx = 4;
+        }
+        if (_full_imgs[idx].data == nullptr) idx = 0;
+        if (idx != _shown_full_idx) {
+            _shown_full_idx = idx;
+            stackchan::avatar::apply_avatar_fit(_avatar_img, &_full_imgs[idx], W, H, true, _full_is_native[idx]);
+        }
+    } else if (show_custom && _avatar_img) {
         bool want_happy = (st == VoiceState::Listening || st == VoiceState::Speaking ||
                            (st == VoiceState::AppRunning && sk.has_audio_energy)) &&
                           ((now / 320) % 2 == 0) && (_img_avatar_happy.data != nullptr);
@@ -1642,9 +1870,10 @@ void AppVoice::refresh_avatar_anim(uint32_t now)
     }
 
     if (_halo_bar && !lv_obj_has_flag(_halo_bar, LV_OBJ_FLAG_HIDDEN)) {
-        float t = static_cast<float>(now) * 0.008f;
-        int w   = 110 + static_cast<int>((std::sin(t) * 0.5f + 0.5f) * 150.0f);
+        const int stage_w = show_full ? W : 304;
+        float t           = static_cast<float>(now) * 0.008f;
+        int w             = 110 + static_cast<int>((std::sin(t) * 0.5f + 0.5f) * 150.0f);
         lv_obj_set_width(_halo_bar, w);
-        lv_obj_set_x(_halo_bar, (304 - w) / 2);
+        lv_obj_set_x(_halo_bar, (stage_w - w) / 2);
     }
 }

@@ -64,8 +64,11 @@ private:
     static int handle_ws(httpd_req* req);
 
     Callbacks _cbs;
-    void* _httpd = nullptr;
-    int _udp_sock = -1;
+    void* _httpd          = nullptr;
+    uint8_t* _ws_rx_buf   = nullptr;
+    int _udp_sock         = -1;
+
+    static constexpr size_t kWsRxBufSize = 4096;
 
     std::atomic<bool> _running{false};
     std::atomic<bool> _worker_exited{true};

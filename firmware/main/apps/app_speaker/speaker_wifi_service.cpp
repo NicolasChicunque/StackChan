@@ -295,8 +295,8 @@ void SpeakerWifiService::start(const Callbacks& cbs)
         _status_text = "Connecting Wi-Fi...";
     }
 
-    // Internal-SRAM stack for Wi-Fi / LWIP / httpd safety
-    BaseType_t ok = xTaskCreatePinnedToCore(worker_task_entry, "spk_wifi", 6144, this, 4, nullptr, 0);
+    // Internal-SRAM stack for Wi-Fi / LWIP / httpd safety (4 KB matches alarm_ntp)
+    BaseType_t ok = xTaskCreatePinnedToCore(worker_task_entry, "spk_wifi", 4096, this, 4, nullptr, 0);
     if (ok != pdPASS) {
         mclog::tagError(TAG, "failed to create spk_wifi task");
         _running       = false;
@@ -359,13 +359,24 @@ bool SpeakerWifiService::start_httpd()
     cfg.max_uri_handlers    = 8;
     cfg.max_open_sockets    = 5;
     cfg.lru_purge_enable    = true;
-    cfg.stack_size          = 6144;
+    cfg.stack_size          = 4096;
     cfg.recv_wait_timeout   = 5;
     cfg.send_wait_timeout   = 5;
+
+    if (!_ws_rx_buf) {
+        _ws_rx_buf = static_cast<uint8_t*>(heap_caps_malloc(kWsRxBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!_ws_rx_buf) {
+            _ws_rx_buf = static_cast<uint8_t*>(heap_caps_malloc(kWsRxBufSize, MALLOC_CAP_8BIT));
+        }
+    }
 
     httpd_handle_t server = nullptr;
     if (httpd_start(&server, &cfg) != ESP_OK) {
         mclog::tagError(TAG, "httpd_start failed");
+        if (_ws_rx_buf) {
+            heap_caps_free(_ws_rx_buf);
+            _ws_rx_buf = nullptr;
+        }
         return false;
     }
 
@@ -399,6 +410,10 @@ void SpeakerWifiService::stop_httpd()
         _web_running = false;
         _ws_clients  = 0;
     }
+    if (_ws_rx_buf) {
+        heap_caps_free(_ws_rx_buf);
+        _ws_rx_buf = nullptr;
+    }
 }
 
 void SpeakerWifiService::worker_task_entry(void* arg)
@@ -422,7 +437,13 @@ void SpeakerWifiService::worker_task_loop()
         }
 
         _udp_exited = false;
-        if (xTaskCreatePinnedToCore(udp_task_entry, "spk_udp", 4096, this, 5, nullptr, 0) != pdPASS) {
+        // UDP task only reads LWIP sockets into PSRAM ring (never touches NVS/SPI flash)
+        BaseType_t udp_ok = xTaskCreatePinnedToCoreWithCaps(udp_task_entry, "spk_udp", 4096, this, 5, nullptr, 0,
+                                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (udp_ok != pdPASS) {
+            udp_ok = xTaskCreatePinnedToCore(udp_task_entry, "spk_udp", 3072, this, 5, nullptr, 0);
+        }
+        if (udp_ok != pdPASS) {
             _udp_exited = true;
         }
     } else if (_running.load()) {
@@ -576,8 +597,7 @@ int SpeakerWifiService::handle_ws(httpd_req* req)
         return ESP_OK;
     }
 
-    static uint8_t s_ws_buf[4096];
-    uint8_t* buf  = (pkt.len <= sizeof(s_ws_buf)) ? s_ws_buf : nullptr;
+    uint8_t* buf  = (self && self->_ws_rx_buf && pkt.len <= kWsRxBufSize) ? self->_ws_rx_buf : nullptr;
     bool heap_buf = false;
     if (!buf) {
         buf = static_cast<uint8_t*>(heap_caps_malloc(pkt.len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));

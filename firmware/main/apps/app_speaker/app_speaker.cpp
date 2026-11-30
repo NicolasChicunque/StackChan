@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "app_speaker.h"
+#include "speaker_uac_service.h"
 
 #include <apps/common/common.h>
 #include <apps/common/community_helpers.h>
@@ -20,13 +21,6 @@
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-
-#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
-#include <usb_device_uac.h>
-#define SPEAKER_HAS_UAC 1
-#else
-#define SPEAKER_HAS_UAC 0
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -146,41 +140,6 @@ private:
     float _win[N];
     uint8_t _rev[N];
 };
-
-#if SPEAKER_HAS_UAC
-// One-shot global UAC trampoline (uac_device_init initializes TinyUSB once per boot)
-std::mutex g_uac_mtx;
-AppSpeaker* g_uac_owner = nullptr;
-bool g_uac_initialized  = false;
-
-esp_err_t uac_output_trampoline(uint8_t* buf, size_t len, void* /*cb_ctx*/)
-{
-    if (!buf || len < 2) {
-        return ESP_OK;
-    }
-    std::lock_guard<std::mutex> lk(g_uac_mtx);
-    if (g_uac_owner) {
-        g_uac_owner->on_uac_pcm_48k(reinterpret_cast<const int16_t*>(buf), len / sizeof(int16_t));
-    }
-    return ESP_OK;
-}
-
-void uac_volume_trampoline(uint32_t volume, void* /*cb_ctx*/)
-{
-    std::lock_guard<std::mutex> lk(g_uac_mtx);
-    if (g_uac_owner) {
-        g_uac_owner->on_uac_volume(volume);
-    }
-}
-
-void uac_mute_trampoline(uint32_t mute, void* /*cb_ctx*/)
-{
-    std::lock_guard<std::mutex> lk(g_uac_mtx);
-    if (g_uac_owner) {
-        g_uac_owner->on_uac_mute(mute);
-    }
-}
-#endif
 
 }  // namespace
 
@@ -336,9 +295,10 @@ void AppSpeaker::onOpen()
     sc.motion().setAutoTorqueReleaseEnabled(false);
     move_home(600);
 
-    // Optional Custom Avatar sprites (follows global avatar setting from main Settings)
-    _img_avatar_calm  = assets::get_image("avatar_calm_music.bin");
-    _img_avatar_happy = assets::get_image("avatar_happy_music.bin");
+    // Optional Custom / FullFace Avatar sprites (follows global avatar setting from main Settings)
+    const bool prefer_full = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace);
+    _img_avatar_calm       = assets::get_avatar_image("avatar_calm_music.bin", prefer_full);
+    _img_avatar_happy      = assets::get_avatar_image("avatar_happy_music.bin", prefer_full);
 
     _ring.allocate(kRingSamples);
     start_audio_task();
@@ -490,98 +450,28 @@ void AppSpeaker::stop_wifi_mode()
 
 void AppSpeaker::start_usb_mode()
 {
-#if SPEAKER_HAS_UAC
-    std::lock_guard<std::mutex> lk(g_uac_mtx);
-    g_uac_owner = this;
-    if (!g_uac_initialized) {
-        uac_device_config_t cfg = {};
-        cfg.skip_tinyusb_init   = false;
-        cfg.output_cb           = uac_output_trampoline;
-        cfg.input_cb            = nullptr;
-        cfg.set_mute_cb         = uac_mute_trampoline;
-        cfg.set_volume_cb       = uac_volume_trampoline;
-        cfg.cb_ctx              = nullptr;
-
-        esp_err_t err = uac_device_init(&cfg);
-        if (err == ESP_OK) {
-            g_uac_initialized = true;
-            _usb_attached     = true;
-            _usb_status_msg   = "USB-C ready: StackChan Speaker";
-            mclog::tagInfo(TAG, "USB-C UAC speaker initialized");
-        } else {
-            g_uac_owner     = nullptr;
-            _usb_attached   = false;
-            _usb_status_msg = "USB-C init failed";
-            mclog::tagError(TAG, "uac_device_init failed: %d", static_cast<int>(err));
+    SpeakerUacService::Callbacks cbs;
+    cbs.on_pcm_24k = [this](const int16_t* samples, size_t count) {
+        if (_input_mode == InputMode::Usb) {
+            push_pcm_24k(samples, count);
         }
-    } else {
-        _usb_attached   = true;
-        _usb_status_msg = "USB-C ready: StackChan Speaker";
-    }
-#else
-    _usb_attached   = false;
-    _usb_status_msg = "USB-C UAC not supported";
-#endif
+    };
+    cbs.on_volume = [this](uint32_t volume) {
+        _pending_vol = std::clamp(static_cast<int>(volume), 0, 100);
+    };
+    cbs.on_mute = [this](uint32_t mute) {
+        _pending_mute = (mute != 0) ? 1 : 0;
+    };
+
+    std::string status;
+    _usb_attached   = SpeakerUacService::instance().attach(this, cbs, status);
+    _usb_status_msg = status;
 }
 
 void AppSpeaker::stop_usb_mode()
 {
-#if SPEAKER_HAS_UAC
-    std::lock_guard<std::mutex> lk(g_uac_mtx);
-    if (g_uac_owner == this) {
-        g_uac_owner = nullptr;
-    }
-#endif
+    SpeakerUacService::instance().detach(this);
     _usb_attached = false;
-}
-
-void AppSpeaker::on_uac_pcm_48k(const int16_t* samples, size_t count)
-{
-    if (_input_mode != InputMode::Usb || !samples || count < 2) {
-        return;
-    }
-    constexpr size_t kMaxOut = 512;
-    int16_t down[kMaxOut];
-#if defined(CONFIG_UAC_SPEAKER_CHANNEL_NUM) && (CONFIG_UAC_SPEAKER_CHANNEL_NUM == 2)
-    // 48 kHz stereo (L,R) -> 24 kHz mono: average 2 stereo frames (4 samples) per output sample
-    size_t pos = 0;
-    while (pos + 3 < count) {
-        size_t out_n = std::min((count - pos) / 4, kMaxOut);
-        for (size_t i = 0; i < out_n; ++i) {
-            size_t base = pos + i * 4;
-            int32_t avg = (static_cast<int32_t>(samples[base]) + static_cast<int32_t>(samples[base + 1]) +
-                           static_cast<int32_t>(samples[base + 2]) + static_cast<int32_t>(samples[base + 3])) >>
-                          2;
-            down[i] = static_cast<int16_t>(avg);
-        }
-        push_pcm_24k(down, out_n);
-        pos += out_n * 4;
-    }
-#else
-    // 2:1 boxcar downsample 48 kHz mono -> 24 kHz mono (matches AW88298 codec)
-    size_t pos = 0;
-    while (pos + 1 < count) {
-        size_t pairs = std::min((count - pos) / 2, kMaxOut);
-        for (size_t i = 0; i < pairs; ++i) {
-            int32_t avg = (static_cast<int32_t>(samples[pos + i * 2]) +
-                           static_cast<int32_t>(samples[pos + i * 2 + 1])) >>
-                          1;
-            down[i] = static_cast<int16_t>(avg);
-        }
-        push_pcm_24k(down, pairs);
-        pos += pairs * 2;
-    }
-#endif
-}
-
-void AppSpeaker::on_uac_volume(uint32_t volume)
-{
-    _pending_vol = std::clamp(static_cast<int>(volume), 0, 100);
-}
-
-void AppSpeaker::on_uac_mute(uint32_t mute)
-{
-    _pending_mute = (mute != 0) ? 1 : 0;
 }
 
 void AppSpeaker::push_pcm_24k(const int16_t* samples, size_t count)
@@ -1172,10 +1062,11 @@ void AppSpeaker::refresh_avatar_and_eq(uint32_t now)
     if (!_face_box || !_avatar_img) {
         return;
     }
-    bool active      = (_last_sound_ms.load() != 0) && ((now - _last_sound_ms.load()) < kActiveTimeoutMs) && !_muted;
-    float mr         = active ? _mouth_ratio.load() : 0.0f;
-    bool show_custom_avatar = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
-                        _img_avatar_calm.data != nullptr);
+    bool active    = (_last_sound_ms.load() != 0) && ((now - _last_sound_ms.load()) < kActiveTimeoutMs) && !_muted;
+    float mr       = active ? _mouth_ratio.load() : 0.0f;
+    const auto st  = stackchan::avatar::getAvatarStyle();
+    bool show_custom_avatar = ((st == stackchan::avatar::AvatarStyle::Custom || st == stackchan::avatar::AvatarStyle::FullFace) &&
+                               _img_avatar_calm.data != nullptr);
 
     if (show_custom_avatar) {
         lv_obj_add_flag(_face_box, LV_OBJ_FLAG_HIDDEN);

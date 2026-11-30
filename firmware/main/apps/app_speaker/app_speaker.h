@@ -36,11 +36,6 @@ public:
     void onRunning() override;
     void onClose() override;
 
-    // Called by USB-C UAC trampoline callback
-    void on_uac_pcm_48k(const int16_t* samples, size_t count);
-    void on_uac_volume(uint32_t volume);
-    void on_uac_mute(uint32_t mute);
-
 private:
     enum class InputMode : uint8_t {
         Wifi = 0,

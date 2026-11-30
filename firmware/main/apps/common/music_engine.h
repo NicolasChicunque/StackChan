@@ -63,6 +63,7 @@ public:
     std::string nowPlayingInfo() const;
     std::string setVolume(int vol);
     std::string changeVolume(int delta);
+    std::string listStations() const;
     std::string listSummary() const;
 
     // Pause PCM output cleanly during a voice command turn without losing state

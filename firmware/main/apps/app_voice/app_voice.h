@@ -58,6 +58,7 @@ private:
         Spoke = 0,
         TimeoutNoApp,
         TimeoutResumeApp,
+        UrgentAudio,
         Aborted,
     };
 
@@ -90,8 +91,11 @@ private:
     void save_voice_config();
 
     /* -------------------------- Skills & Input ---------------------------- */
+    int exclusive_skill_index() const;
     VoiceSkillStatus active_skill_status() const;
+    void tick_skills();
     void pause_skills_for_voice(bool paused);
+    void sync_skill_speaker_ownership();
     void on_user_touch(const char* source);
 
     /* ------------------------ Background Tasks ---------------------------- */
@@ -128,6 +132,7 @@ private:
 
     void build_ui();
     void destroy_ui();
+    void apply_stage_layout(bool full_face);
     void refresh_ui(uint32_t now);
     void refresh_avatar_anim(uint32_t now);
     void refresh_settings_ui();
@@ -188,9 +193,15 @@ private:
     int _last_rgb_b         = -1;
     bool _avatar_happy      = false;
     bool _was_dancing       = false;
+    bool _full_face_layout  = false;
+    int _shown_full_idx     = -1;
 
     lv_image_dsc_t _img_avatar_calm  = {};
     lv_image_dsc_t _img_avatar_happy = {};
+    // FullFace sprites (0:calm, 1:thinking, 2:happy, 3:sleepy, 4:shy, 5:pouty) from /sd/avatars_full/ or /sd/avatars/
+    lv_image_dsc_t _full_imgs[6]     = {};
+    bool _full_is_native[6]          = {false};
+    bool _full_imgs_loaded           = false;
 
     /* ---------------------------- LVGL Widgets ---------------------------- */
     lv_obj_t* _root_screen     = nullptr;

@@ -766,6 +766,29 @@ std::string MusicEngine::changeVolume(int delta)
     return setVolume(cur + delta);
 }
 
+std::string MusicEngine::listStations() const
+{
+    std::vector<MusicWifiService::RadioStation> stations;
+    {
+        std::lock_guard<std::mutex> lk(_mtx);
+        if (_wifi_svc) {
+            stations = _wifi_svc->get_stations();
+        } else {
+            MusicWifiService tmp;
+            tmp.load_stations(_sd_mounted);
+            stations = tmp.get_stations();
+        }
+    }
+    if (stations.empty()) return "No radio stations configured";
+
+    std::string out = "Radio stations: ";
+    for (size_t i = 0; i < stations.size(); ++i) {
+        if (i > 0) out += ", ";
+        out += std::to_string(i + 1) + ". " + stations[i].name;
+    }
+    return out;
+}
+
 std::string MusicEngine::listSummary() const
 {
     std::lock_guard<std::mutex> lk(_mtx);
