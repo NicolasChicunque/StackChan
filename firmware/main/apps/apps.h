@@ -30,6 +30,9 @@
 #if STACKCHAN_ENABLE_APP_VOICE
 #include "app_voice/app_voice.h"
 #endif
+#if STACKCHAN_ENABLE_APP_TV
+#include "app_tv/app_tv.h"
+#endif
 #if STACKCHAN_ENABLE_APP_FX
 #include "app_fx/app_fx.h"
 #endif
