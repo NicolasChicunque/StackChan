@@ -1,6 +1,6 @@
 dependencies:
   78/esp-ml307:
-    component_hash: 27b1356d74df5f135e85569636684073aa3a9bb8b1a39c0ee9dce7b5388fb6cc
+    component_hash: 77e7dad27b5d3f1dd69e6ac01f014cd71faa24d04bdf4202205e1fb78d48d44a
     dependencies:
     - name: idf
       version: '>=5.5.2'
