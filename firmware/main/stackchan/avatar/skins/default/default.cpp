@@ -49,15 +49,15 @@ int emotion_to_sprite_idx(const Emotion& emotion)
 AvatarStyle stackchan::avatar::getAvatarStyle()
 {
     int cached = s_cached_avatar_style.load();
-    if (cached >= 0) {
-        return (cached == static_cast<int>(AvatarStyle::Custom)) ? AvatarStyle::Custom : AvatarStyle::Classic;
+    if (cached >= 0 && cached <= 2) {
+        return static_cast<AvatarStyle>(cached);
     }
 
     uint8_t val = static_cast<uint8_t>(AvatarStyle::Custom);
     nvs_handle_t h{};
     if (nvs_open(kAvatarNvsNs, NVS_READONLY, &h) == ESP_OK) {
         uint8_t stored = val;
-        if (nvs_get_u8(h, kAvatarNvsKey, &stored) == ESP_OK && stored <= 1) {
+        if (nvs_get_u8(h, kAvatarNvsKey, &stored) == ESP_OK && stored <= 2) {
             val = stored;
         }
         nvs_close(h);
@@ -69,7 +69,8 @@ AvatarStyle stackchan::avatar::getAvatarStyle()
 
 void stackchan::avatar::setAvatarStyle(AvatarStyle style)
 {
-    uint8_t val = (style == AvatarStyle::Custom) ? 1 : 0;
+    uint8_t val = static_cast<uint8_t>(style);
+    if (val > 2) val = static_cast<uint8_t>(AvatarStyle::Classic);
     s_cached_avatar_style.store(static_cast<int>(val));
 
     nvs_handle_t h{};
@@ -101,6 +102,7 @@ void DefaultAvatar::init(lv_obj_t* parent, const lv_font_t* font)
     _pannel->setBorderWidth(0);
     _pannel->setBgColor(lv_color_hex(0x0B0F1A));
     _pannel->removeFlag(LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_clip_corner(_pannel->get(), true, 0);
 
     // Load all 7 Custom Avatar sprites and copy them to PSRAM to avoid Flash SPI contention during audio/Wi-Fi
     _avatar_enabled = false;
@@ -123,7 +125,12 @@ void DefaultAvatar::init(lv_obj_t* parent, const lv_font_t* font)
     _key_elements.rightEye = std::make_unique<DefaultEyes>(_pannel->get(), primaryColor, secondaryColor, false);
     _key_elements.mouth    = std::make_unique<DefaultMouth>(_pannel->get(), primaryColor, secondaryColor);
 
-    if (_avatar_enabled) {
+    _full_enabled = false;
+    if (getAvatarStyle() == AvatarStyle::FullFace) {
+        ensure_full_sprites_loaded();
+    }
+
+    if (_avatar_enabled || _full_enabled) {
         _avatar_img = lv_image_create(_pannel->get());
         lv_obj_align(_avatar_img, LV_ALIGN_CENTER, 0, -10);
         lv_obj_remove_flag(_avatar_img, LV_OBJ_FLAG_CLICKABLE);
@@ -138,19 +145,38 @@ void DefaultAvatar::init(lv_obj_t* parent, const lv_font_t* font)
         std::make_unique<DefaultSpeechBubble>(_pannel->get(), primaryColor, secondaryColor, font);
 }
 
+void DefaultAvatar::ensure_full_sprites_loaded()
+{
+    if (_full_enabled) return;
+    for (int i = 0; i < 7; ++i) {
+        _full_sprites[i] = assets::get_avatar_image(kAvatarAssetNames[i], true, &_full_is_native[i]);
+        if (_full_sprites[i].data != nullptr && _full_sprites[i].data_size > 0) {
+            _full_enabled = true;
+        }
+    }
+    if (_full_enabled && !_avatar_img && _pannel) {
+        _avatar_img = lv_image_create(_pannel->get());
+        lv_obj_align(_avatar_img, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_remove_flag(_avatar_img, LV_OBJ_FLAG_CLICKABLE);
+    }
+}
+
 void DefaultAvatar::sync_avatar_style(bool force)
 {
-    AvatarStyle desired =
-        (_avatar_enabled && _avatar_img && getAvatarStyle() == AvatarStyle::Custom)
-            ? AvatarStyle::Custom
-            : AvatarStyle::Classic;
+    AvatarStyle pref = getAvatarStyle();
+    if (pref == AvatarStyle::FullFace) ensure_full_sprites_loaded();
 
-    if (!force && desired == _active_style) {
-        return;
+    AvatarStyle desired = AvatarStyle::Classic;
+    if (pref == AvatarStyle::FullFace && _full_enabled && _avatar_img) {
+        desired = AvatarStyle::FullFace;
+    } else if (pref == AvatarStyle::Custom && _avatar_enabled && _avatar_img) {
+        desired = AvatarStyle::Custom;
     }
 
+    if (!force && desired == _active_style) return;
+
     _active_style = desired;
-    if (desired == AvatarStyle::Custom) {
+    if (desired == AvatarStyle::FullFace || desired == AvatarStyle::Custom) {
         _pannel->setBgColor(lv_color_hex(0x0B0F1A));
         _key_elements.leftEye->setVisible(false);
         _key_elements.rightEye->setVisible(false);
@@ -163,9 +189,7 @@ void DefaultAvatar::sync_avatar_style(bool force)
         apply_avatar_sprite(idx);
     } else {
         _pannel->setBgColor(secondaryColor);
-        if (_avatar_img) {
-            lv_obj_add_flag(_avatar_img, LV_OBJ_FLAG_HIDDEN);
-        }
+        if (_avatar_img) lv_obj_add_flag(_avatar_img, LV_OBJ_FLAG_HIDDEN);
         _key_elements.leftEye->setVisible(true);
         _key_elements.rightEye->setVisible(true);
         _key_elements.mouth->setVisible(true);
@@ -174,15 +198,23 @@ void DefaultAvatar::sync_avatar_style(bool force)
 
 void DefaultAvatar::apply_avatar_sprite(int idx)
 {
-    if (!_avatar_img || idx < 0 || idx >= 7) {
+    if (!_avatar_img || idx < 0 || idx >= 7) return;
+
+    if (_active_style == AvatarStyle::FullFace) {
+        if (_full_sprites[idx].data == nullptr) idx = 0;
+        if (_current_sprite != idx && _full_sprites[idx].data != nullptr) {
+            _current_sprite = idx;
+            apply_avatar_fit(_avatar_img, &_full_sprites[idx], 320, 240, true, _full_is_native[idx]);
+        }
         return;
     }
-    if (_avatar_sprites[idx].data == nullptr) {
-        idx = 0;
-    }
+
+    if (_avatar_sprites[idx].data == nullptr) idx = 0;
     if (_current_sprite != idx && _avatar_sprites[idx].data != nullptr) {
         _current_sprite = idx;
+        lv_image_set_scale(_avatar_img, 256);
         lv_image_set_src(_avatar_img, &_avatar_sprites[idx]);
+        lv_obj_align(_avatar_img, LV_ALIGN_CENTER, 0, -10);
     }
 }
 
@@ -190,7 +222,7 @@ void DefaultAvatar::setEmotion(const Emotion& emotion)
 {
     Avatar::setEmotion(emotion);
     _forced_variant = -1;
-    if (_active_style == AvatarStyle::Custom) {
+    if (_active_style == AvatarStyle::Custom || _active_style == AvatarStyle::FullFace) {
         apply_avatar_sprite(emotion_to_sprite_idx(emotion));
     }
 }
@@ -198,7 +230,7 @@ void DefaultAvatar::setEmotion(const Emotion& emotion)
 void DefaultAvatar::setSpriteVariant(int variant)
 {
     _forced_variant = variant;
-    if (_active_style == AvatarStyle::Custom) {
+    if (_active_style == AvatarStyle::Custom || _active_style == AvatarStyle::FullFace) {
         int idx = (variant >= 0 && variant < 7) ? variant : emotion_to_sprite_idx(_emotion);
         apply_avatar_sprite(idx);
     }
@@ -209,7 +241,7 @@ void DefaultAvatar::update()
     Avatar::update();
     sync_avatar_style(false);
 
-    if (_active_style != AvatarStyle::Custom || !_avatar_img) {
+    if ((_active_style != AvatarStyle::Custom && _active_style != AvatarStyle::FullFace) || !_avatar_img) {
         return;
     }
 
@@ -245,6 +277,8 @@ void DefaultAvatar::update()
     if (_forced_variant < 0) {
         apply_avatar_sprite(emotion_to_sprite_idx(_emotion));
     }
+
+    if (_active_style == AvatarStyle::FullFace) return;
 
     int oy = -10 + (((now / 1500) % 2 == 0) ? -2 : 2);
     if (_last_ox != 0 || _last_oy != oy) {

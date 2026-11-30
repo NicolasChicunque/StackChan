@@ -8,17 +8,62 @@
 #include "../../avatar/elements/feature.h"
 #include <lvgl.h>
 #include <smooth_lvgl.hpp>
+#include <algorithm>
 #include <memory>
 
 namespace stackchan::avatar {
 
 enum class AvatarStyle : uint8_t {
-    Classic = 0,
-    Custom  = 1,
+    Classic  = 0,
+    Custom   = 1,
+    FullFace = 2,
 };
 
 AvatarStyle getAvatarStyle();
 void setAvatarStyle(AvatarStyle style);
+
+/**
+ * @brief Apply consistent image sizing for Custom vs FullFace sprites.
+ *
+ * - FullFace + native (/sd/avatars_full/, e.g. 320x240): cover target box 1:1.
+ * - FullFace + fallback (/sd/avatars/ 180x180): crisp nearest-neighbor face zoom.
+ * - Custom: fit cleanly inside target height (existing behavior).
+ */
+inline void apply_avatar_fit(lv_obj_t* img, const lv_image_dsc_t* dsc, int target_w, int target_h, bool full_face,
+                             bool is_native_full, int base_ox = 0, int base_oy = 0)
+{
+    if (!img || !dsc || !dsc->data || dsc->header.w == 0 || dsc->header.h == 0) return;
+
+    lv_image_set_src(img, dsc);
+    const int sw = static_cast<int>(dsc->header.w);
+    const int sh = static_cast<int>(dsc->header.h);
+
+    if (full_face && is_native_full) {
+        uint32_t sx = static_cast<uint32_t>((target_w * 256) / sw);
+        uint32_t sy = static_cast<uint32_t>((target_h * 256) / sh);
+        uint32_t sc = std::clamp<uint32_t>(std::max(sx, sy), 64, 512);
+        lv_image_set_antialias(img, sc != 256);
+        lv_image_set_scale(img, sc);
+        lv_obj_align(img, LV_ALIGN_CENTER, base_ox, base_oy);
+        return;
+    }
+
+    if (full_face) {
+        // Smart face close-up zoom on existing /sd/avatars/ sprite (keeps pixel art crisp)
+        int crop_w  = std::max(1, (sw * 72) / 100);
+        uint32_t sc = std::clamp<uint32_t>(static_cast<uint32_t>((target_w * 256) / crop_w), 128, 768);
+        int zoom_oy = -(target_h * 9) / 100;
+        lv_image_set_antialias(img, false);
+        lv_image_set_scale(img, sc);
+        lv_obj_align(img, LV_ALIGN_CENTER, base_ox, base_oy + zoom_oy);
+        return;
+    }
+
+    uint32_t sc = std::clamp<uint32_t>(static_cast<uint32_t>((target_h * 256) / sh), 96, 320);
+    lv_image_set_antialias(img, false);
+    lv_image_set_scale(img, sc);
+    lv_obj_align(img, LV_ALIGN_CENTER, base_ox, base_oy);
+}
 
 /**
  * @brief
@@ -41,6 +86,7 @@ private:
     std::unique_ptr<uitk::lvgl_cpp::Container> _pannel;
     lv_obj_t* _avatar_img      = nullptr;
     bool _avatar_enabled       = false;
+    bool _full_enabled         = false;
     AvatarStyle _active_style  = AvatarStyle::Classic;
     int _forced_variant        = -1; // -1 = follow Emotion; 0..6 = manual sprite override
     int _current_sprite        = -1;
@@ -50,8 +96,11 @@ private:
 
     // 0: Calm, 1: Thinking, 2: Happy, 3: Sleepy, 4: Shy, 5: Smug, 6: Pouty
     lv_image_dsc_t _avatar_sprites[7] = {};
+    lv_image_dsc_t _full_sprites[7]   = {};
+    bool _full_is_native[7]           = {false};
     uint8_t* _avatar_psram_bufs[7]    = {nullptr};
 
+    void ensure_full_sprites_loaded();
     void apply_avatar_sprite(int idx);
     void sync_avatar_style(bool force = false);
 };

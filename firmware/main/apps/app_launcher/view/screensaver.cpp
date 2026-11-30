@@ -39,13 +39,15 @@ void Screensaver::onInit()
     _screen->setPadding(0, 0, 0, 0);
     _screen->load();
 
-    _avatar_imgs[0] = assets::get_image("avatar_calm_music.bin");
-    _avatar_imgs[1] = assets::get_image("avatar_happy_music.bin");
-    _avatar_imgs[2] = assets::get_image("avatar_smug.bin");
-    _avatar_imgs[3] = assets::get_image("avatar_sleepy.bin");
+    const auto style     = stackchan::avatar::getAvatarStyle();
+    const bool pref_full = (style == stackchan::avatar::AvatarStyle::FullFace);
+    _avatar_imgs[0]      = assets::get_avatar_image("avatar_calm_music.bin", pref_full);
+    _avatar_imgs[1]      = assets::get_avatar_image("avatar_happy_music.bin", pref_full);
+    _avatar_imgs[2]      = assets::get_avatar_image("avatar_smug.bin", pref_full);
+    _avatar_imgs[3]      = assets::get_avatar_image("avatar_sleepy.bin", pref_full);
 
-    _use_custom_avatar = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
-                   _avatar_imgs[0].data != nullptr);
+    _use_custom_avatar = ((style == stackchan::avatar::AvatarStyle::Custom || pref_full) &&
+                          _avatar_imgs[0].data != nullptr);
 
     const Vector2 active_size = _use_custom_avatar ? _avatar_logo_size : _classic_logo_size;
 

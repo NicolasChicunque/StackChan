@@ -9,6 +9,7 @@
 #include <uitk/short_namespace.hpp>
 #include <hal/hal.h>
 #include <hal/utils/network_diagnostics/network_diagnostics.h>
+#include <stackchan/avatar/skins/default/default.h>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -483,9 +484,10 @@ private:
     std::unique_ptr<uitk::lvgl_cpp::Label> _label_hint;
     std::unique_ptr<uitk::lvgl_cpp::Button> _btn_classic;
     std::unique_ptr<uitk::lvgl_cpp::Button> _btn_custom_avatar;
+    std::unique_ptr<uitk::lvgl_cpp::Button> _btn_full_face;
     std::unique_ptr<uitk::lvgl_cpp::Button> _btn_confirm;
 
-    bool _use_custom_avatar = true;
+    stackchan::avatar::AvatarStyle _selected_style = stackchan::avatar::AvatarStyle::Custom;
 };
 
 /**

@@ -155,16 +155,17 @@ void AppAlarm::onOpen()
     _ring_alarm_idx   = -1;
 
     // Load Custom Avatar expressions if available in assets partition
-    _img_avatar_calm       = assets::get_image("avatar_calm_music.bin");
+    const bool pref_full   = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace);
+    _img_avatar_calm       = assets::get_avatar_image("avatar_calm_music.bin", pref_full);
     if (_img_avatar_calm.data == nullptr) {
-        _img_avatar_calm   = assets::get_image("avatar_calm.bin");
+        _img_avatar_calm   = assets::get_avatar_image("avatar_calm.bin", pref_full);
     }
-    _img_avatar_happy      = assets::get_image("avatar_happy_music.bin");
+    _img_avatar_happy      = assets::get_avatar_image("avatar_happy_music.bin", pref_full);
     if (_img_avatar_happy.data == nullptr) {
-        _img_avatar_happy  = assets::get_image("avatar_happy.bin");
+        _img_avatar_happy  = assets::get_avatar_image("avatar_happy.bin", pref_full);
     }
-    _img_avatar_sleepy     = assets::get_image("avatar_sleepy.bin");
-    _img_avatar_pouty      = assets::get_image("avatar_pouty.bin");
+    _img_avatar_sleepy     = assets::get_avatar_image("avatar_sleepy.bin", pref_full);
+    _img_avatar_pouty      = assets::get_avatar_image("avatar_pouty.bin", pref_full);
     _shown_avatar_idx      = -1;
     _shown_ring_avatar_idx = -1;
 
@@ -2071,7 +2072,8 @@ void AppAlarm::refresh_ringing_ui(uint32_t now_ms)
 
 void AppAlarm::refresh_avatar_anim(uint32_t now_ms)
 {
-    bool use_avatar = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
+    const auto st   = stackchan::avatar::getAvatarStyle();
+    bool use_avatar = ((st == stackchan::avatar::AvatarStyle::Custom || st == stackchan::avatar::AvatarStyle::FullFace) &&
                        _img_avatar_calm.data != nullptr);
 
     if (_screen == Screen::Clock) {

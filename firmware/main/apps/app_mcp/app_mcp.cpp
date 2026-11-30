@@ -255,9 +255,10 @@ void AppMcp::onOpen()
     _settings_open = false;
     GetHAL().setSpeakerVolume(static_cast<uint8_t>(_volume.load()), false);
 
-    // Load Custom Avatar 7-state expressions (if present in assets partition)
+    // Load Custom / FullFace Avatar 7-state expressions
+    const bool pref_full = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace);
     for (int i = 0; i < static_cast<int>(FaceExpr::Count); ++i) {
-        _avatar_imgs[i] = assets::get_image(AVATAR_ASSET_NAMES[i]);
+        _avatar_imgs[i] = assets::get_avatar_image(AVATAR_ASSET_NAMES[i], pref_full);
     }
 
     // Allocate dictation WAV buffer in PSRAM
@@ -2104,7 +2105,8 @@ void AppMcp::refresh_avatar_anim(uint32_t now)
     if (!_stage || !_slot_card[0] || !_slot_card[1]) {
         return;
     }
-    bool use_avatar  = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
+    const auto ast   = stackchan::avatar::getAvatarStyle();
+    bool use_avatar  = ((ast == stackchan::avatar::AvatarStyle::Custom || ast == stackchan::avatar::AvatarStyle::FullFace) &&
                         _avatar_imgs[0].data != nullptr);
     bool speaking    = _playing.load();
     int face_idx     = std::clamp(_face.load(), 0, static_cast<int>(FaceExpr::Count) - 1);

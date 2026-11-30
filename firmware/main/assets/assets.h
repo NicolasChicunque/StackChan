@@ -25,4 +25,12 @@ namespace assets {
 
 lv_image_dsc_t get_image(std::string_view name);
 
+/**
+ * @brief Load a custom avatar sprite. When `prefer_full` is true, checks
+ *        `/sd/avatars_full/` first (native 320x240 full-screen sprites) and
+ *        falls back to `/sd/avatars/` (existing sprites) if not found.
+ *        Sets `*out_is_full = true` when served from `/sd/avatars_full/`.
+ */
+lv_image_dsc_t get_avatar_image(std::string_view name, bool prefer_full, bool* out_is_full = nullptr);
+
 }  // namespace assets

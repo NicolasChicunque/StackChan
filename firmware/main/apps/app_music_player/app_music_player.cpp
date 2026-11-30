@@ -257,8 +257,9 @@ void AppMusicPlayer::onOpen()
     move_home(600);
 
     // 3. Load Custom Avatar sprites from the assets partition
-    _img_avatar_calm  = assets::get_image("avatar_calm_music.bin");
-    _img_avatar_happy = assets::get_image("avatar_happy_music.bin");
+    const bool prefer_full = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace);
+    _img_avatar_calm       = assets::get_avatar_image("avatar_calm_music.bin", prefer_full);
+    _img_avatar_happy      = assets::get_avatar_image("avatar_happy_music.bin", prefer_full);
 
     // 4. Mount microSD card and scan tracks (.wav and .mp3)
     _sd_mounted = mount_sd();
@@ -3104,23 +3105,17 @@ void AppMusicPlayer::refresh_main_ui(uint32_t now)
 
 void AppMusicPlayer::apply_avatar_style()
 {
-    bool show_custom_avatar =
-        (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
-         _img_avatar_calm.data != nullptr);
+    const auto st    = stackchan::avatar::getAvatarStyle();
+    bool show_custom = ((st == stackchan::avatar::AvatarStyle::Custom || st == stackchan::avatar::AvatarStyle::FullFace) &&
+                        _img_avatar_calm.data != nullptr);
 
     if (_avatar_img) {
-        if (show_custom_avatar) {
-            lv_obj_remove_flag(_avatar_img, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(_avatar_img, LV_OBJ_FLAG_HIDDEN);
-        }
+        if (show_custom) lv_obj_remove_flag(_avatar_img, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(_avatar_img, LV_OBJ_FLAG_HIDDEN);
     }
     if (_face_card) {
-        if (show_custom_avatar) {
-            lv_obj_add_flag(_face_card, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_remove_flag(_face_card, LV_OBJ_FLAG_HIDDEN);
-        }
+        if (show_custom) lv_obj_add_flag(_face_card, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(_face_card, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -3132,8 +3127,9 @@ void AppMusicPlayer::refresh_avatar_anim(uint32_t now)
 
     apply_avatar_style();
     bool is_playing  = _playing.load();
+    const auto st    = stackchan::avatar::getAvatarStyle();
     bool show_custom_avatar =
-        (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
+        ((st == stackchan::avatar::AvatarStyle::Custom || st == stackchan::avatar::AvatarStyle::FullFace) &&
          _img_avatar_calm.data != nullptr);
 
     int offset_y = 0;

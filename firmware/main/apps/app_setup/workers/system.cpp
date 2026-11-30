@@ -322,7 +322,7 @@ void FactoryResetWorker::update_ui()
 
 AvatarStyleWorker::AvatarStyleWorker()
 {
-    _use_custom_avatar = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom);
+    _selected_style = stackchan::avatar::getAvatarStyle();
 
     _panel = std::make_unique<Container>(lv_screen_active());
     _panel->setBgColor(lv_color_hex(0xEDF4FF));
@@ -339,32 +339,28 @@ AvatarStyleWorker::AvatarStyleWorker()
     _label_title->align(LV_ALIGN_CENTER, 0, -82);
 
     _label_hint = std::make_unique<Label>(*_panel);
-    _label_hint->setText("Classic or Custom (/sd/avatars)");
+    _label_hint->setText("Classic, Custom (/sd), or Full Face");
     _label_hint->setTextFont(&lv_font_montserrat_14);
     _label_hint->setTextColor(lv_color_hex(0x5A558F));
     _label_hint->align(LV_ALIGN_CENTER, 0, -52);
 
-    _btn_classic = std::make_unique<Button>(*_panel);
-    apply_button_common_style(*_btn_classic);
-    _btn_classic->align(LV_ALIGN_CENTER, -72, -2);
-    _btn_classic->setSize(132, 54);
-    _btn_classic->label().setTextFont(&lv_font_montserrat_20);
-    _btn_classic->label().setText("Classic");
-    _btn_classic->onClick().connect([this]() {
-        _use_custom_avatar = false;
-        refresh_buttons();
-    });
+    auto make_style_btn = [&](std::unique_ptr<Button>& btn, int ox, const char* txt,
+                              stackchan::avatar::AvatarStyle st) {
+        btn = std::make_unique<Button>(*_panel);
+        apply_button_common_style(*btn);
+        btn->align(LV_ALIGN_CENTER, ox, -2);
+        btn->setSize(94, 54);
+        btn->label().setTextFont(&lv_font_montserrat_16);
+        btn->label().setText(txt);
+        btn->onClick().connect([this, st]() {
+            _selected_style = st;
+            refresh_buttons();
+        });
+    };
 
-    _btn_custom_avatar = std::make_unique<Button>(*_panel);
-    apply_button_common_style(*_btn_custom_avatar);
-    _btn_custom_avatar->align(LV_ALIGN_CENTER, 72, -2);
-    _btn_custom_avatar->setSize(132, 54);
-    _btn_custom_avatar->label().setTextFont(&lv_font_montserrat_20);
-    _btn_custom_avatar->label().setText("Custom");
-    _btn_custom_avatar->onClick().connect([this]() {
-        _use_custom_avatar = true;
-        refresh_buttons();
-    });
+    make_style_btn(_btn_classic, -102, "Classic", stackchan::avatar::AvatarStyle::Classic);
+    make_style_btn(_btn_custom_avatar, 0, "Custom", stackchan::avatar::AvatarStyle::Custom);
+    make_style_btn(_btn_full_face, 102, "Full Face", stackchan::avatar::AvatarStyle::FullFace);
 
     _btn_confirm = std::make_unique<Button>(*_panel);
     apply_button_common_style(*_btn_confirm);
@@ -373,8 +369,7 @@ AvatarStyleWorker::AvatarStyleWorker()
     _btn_confirm->label().setTextFont(&lv_font_montserrat_20);
     _btn_confirm->label().setText("Confirm");
     _btn_confirm->onClick().connect([this]() {
-        stackchan::avatar::setAvatarStyle(
-            _use_custom_avatar ? stackchan::avatar::AvatarStyle::Custom : stackchan::avatar::AvatarStyle::Classic);
+        stackchan::avatar::setAvatarStyle(_selected_style);
         _is_done = true;
     });
 
@@ -383,14 +378,14 @@ AvatarStyleWorker::AvatarStyleWorker()
 
 void AvatarStyleWorker::refresh_buttons()
 {
-    if (_btn_classic) {
-        _btn_classic->setBgColor(lv_color_hex(_use_custom_avatar ? 0xB8D3FD : 0x615B9E));
-        _btn_classic->label().setTextColor(lv_color_hex(_use_custom_avatar ? 0x26206A : 0xFFFFFF));
-    }
-    if (_btn_custom_avatar) {
-        _btn_custom_avatar->setBgColor(lv_color_hex(_use_custom_avatar ? 0x615B9E : 0xB8D3FD));
-        _btn_custom_avatar->label().setTextColor(lv_color_hex(_use_custom_avatar ? 0xFFFFFF : 0x26206A));
-    }
+    auto paint = [](std::unique_ptr<Button>& btn, bool active) {
+        if (!btn) return;
+        btn->setBgColor(lv_color_hex(active ? 0x615B9E : 0xB8D3FD));
+        btn->label().setTextColor(lv_color_hex(active ? 0xFFFFFF : 0x26206A));
+    };
+    paint(_btn_classic, _selected_style == stackchan::avatar::AvatarStyle::Classic);
+    paint(_btn_custom_avatar, _selected_style == stackchan::avatar::AvatarStyle::Custom);
+    paint(_btn_full_face, _selected_style == stackchan::avatar::AvatarStyle::FullFace);
 }
 
 void AvatarStyleWorker::update()

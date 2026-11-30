@@ -408,8 +408,9 @@ void AppGemini::onOpen()
     _volume = std::clamp(static_cast<int>(GetHAL().getSpeakerVolume()), 10, 100);
 
     // Load Custom Avatar sprites for custom/avatar branch (respects global Classic/Custom Avatar toggle)
-    _img_avatar_calm      = assets::get_image("avatar_calm_music.bin");
-    _img_avatar_happy     = assets::get_image("avatar_happy_music.bin");
+    const bool pref_full  = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::FullFace);
+    _img_avatar_calm      = assets::get_avatar_image("avatar_calm_music.bin", pref_full);
+    _img_avatar_happy     = assets::get_avatar_image("avatar_happy_music.bin", pref_full);
     _avatar_showing_happy = false;
 
     // Allocate PSRAM playback ring buffer & Base64/VAD scratch buffers
@@ -3179,7 +3180,8 @@ void AppGemini::refresh_ui(uint32_t now)
         _last_rendered_agent = agent_on;
 
         bool need_key   = (st == SessionState::NeedKey);
-        bool use_avatar = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
+        const auto ast  = stackchan::avatar::getAvatarStyle();
+        bool use_avatar = ((ast == stackchan::avatar::AvatarStyle::Custom || ast == stackchan::avatar::AvatarStyle::FullFace) &&
                            _img_avatar_calm.data != nullptr);
         if (need_key) {
             lv_obj_remove_flag(_setup_card, LV_OBJ_FLAG_HIDDEN);
@@ -3367,7 +3369,8 @@ void AppGemini::refresh_face_anim(uint32_t now, SessionState st)
     if (!_dual_stage) {
         return;
     }
-    bool use_avatar  = (stackchan::avatar::getAvatarStyle() == stackchan::avatar::AvatarStyle::Custom &&
+    const auto ast   = stackchan::avatar::getAvatarStyle();
+    bool use_avatar  = ((ast == stackchan::avatar::AvatarStyle::Custom || ast == stackchan::avatar::AvatarStyle::FullFace) &&
                         _img_avatar_calm.data != nullptr);
     const int active = (_mcp_attached.load() && _mcp_agent_active.load()) ? 1 : 0;
     const bool spk   = (st == SessionState::Speaking);
