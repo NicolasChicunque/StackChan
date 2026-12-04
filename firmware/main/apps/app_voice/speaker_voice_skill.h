@@ -34,8 +34,11 @@
  */
 class SpeakerVoiceSkill : public IVoiceSkill {
 public:
-    SpeakerVoiceSkill(std::function<void(bool)> on_set_dance, std::function<bool()> on_get_dance)
-        : _on_set_dance(std::move(on_set_dance)), _on_get_dance(std::move(on_get_dance))
+    SpeakerVoiceSkill(std::function<void(bool)> on_set_dance, std::function<bool()> on_get_dance,
+                      std::function<void(bool)> on_wifi_http_claim = {})
+        : _on_set_dance(std::move(on_set_dance)),
+          _on_get_dance(std::move(on_get_dance)),
+          _on_wifi_http_claim(std::move(on_wifi_http_claim))
     {
     }
 
@@ -363,7 +366,8 @@ private:
 
     std::string build_web_status_json() const
     {
-        const int vol     = static_cast<int>(GetHAL().getSpeakerVolume());
+        const int pv      = _pending_vol.load();
+        const int vol     = (pv >= 0) ? pv : static_cast<int>(GetHAL().getSpeakerVolume());
         const bool muted  = _muted.load();
         const bool dance  = _on_get_dance ? _on_get_dance() : true;
         const bool lights = _lights_enabled.load();
@@ -422,6 +426,7 @@ private:
             else if (action == "lights") _lights_enabled.store(!_lights_enabled.load());
         };
 
+        if (_on_wifi_http_claim) _on_wifi_http_claim(true);
         svc->start(cbs);
         for (int i = 0; i < 24 && !svc->is_web_running(); ++i) {
             vTaskDelay(std::max<TickType_t>(2, pdMS_TO_TICKS(25)));
@@ -430,6 +435,7 @@ private:
             svc->stop();
             _ring.release();
             _paused_for_voice.store(false);
+            if (_on_wifi_http_claim) _on_wifi_http_claim(false);
             return "Failed to start Wi-Fi speaker server";
         }
 
@@ -489,8 +495,10 @@ private:
             std::lock_guard<std::mutex> lk(_svc_mtx);
             svc.swap(_wifi_svc);
         }
+        const bool had_wifi = (svc != nullptr);
         if (svc) svc->stop();
         _ring.release();
+        if (had_wifi && _on_wifi_http_claim) _on_wifi_http_claim(false);
 
         if (prev != Mode::Off) {
             mclog::tagInfo("VOICE_SPK", "Speaker stopped (free SRAM={} KB)",
@@ -500,6 +508,7 @@ private:
 
     std::function<void(bool)> _on_set_dance;
     std::function<bool()> _on_get_dance;
+    std::function<void(bool)> _on_wifi_http_claim;
 
     mutable std::mutex _svc_mtx;
     std::unique_ptr<SpeakerWifiService> _wifi_svc;

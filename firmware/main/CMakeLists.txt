@@ -11,8 +11,6 @@ endif()
 
 option(STACKCHAN_ENABLE_APP_MUSIC     "Include Music Player & Internet Radio app" ON)
 option(STACKCHAN_ENABLE_APP_ALARM     "Include Alarm Clock, Timer & Stopwatch app" ON)
-option(STACKCHAN_ENABLE_APP_GEMINI    "Include Gemini Live voice assistant app" ON)
-option(STACKCHAN_ENABLE_APP_MCP       "Include MCP voice & robot bridge app" ON)
 option(STACKCHAN_ENABLE_APP_SPEAKER   "Include Wi-Fi & USB-C External Speaker app" ON)
 option(STACKCHAN_ENABLE_APP_VOICE     "Include Always-On Voice Assistant (Wake Word + BG Music) app" ON)
 option(STACKCHAN_ENABLE_APP_TV        "Include Direct Wi-Fi Android TV Remote (TV) app" ON)
@@ -56,12 +54,6 @@ if(NOT STACKCHAN_ENABLE_APP_ALARM)
     else()
         list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_alarm/")
     endif()
-endif()
-if(NOT STACKCHAN_ENABLE_APP_GEMINI)
-    list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_gemini/")
-endif()
-if(NOT STACKCHAN_ENABLE_APP_MCP)
-    list(FILTER STACK_CHAN_SOURCES EXCLUDE REGEX "/apps/app_mcp/")
 endif()
 if(NOT STACKCHAN_ENABLE_APP_SPEAKER)
     if(STACKCHAN_ENABLE_APP_VOICE)
@@ -461,6 +453,18 @@ add_custom_target(lang_header ALL
     DEPENDS ${LANG_HEADER}
 )
 
+set(SETUP_PORTAL_HTML "${CMAKE_CURRENT_SOURCE_DIR}/hal/web_setup/setup_portal.html")
+set(SETUP_PORTAL_GZ "${CMAKE_CURRENT_BINARY_DIR}/setup_portal.html.gz")
+add_custom_command(
+    OUTPUT "${SETUP_PORTAL_GZ}"
+    COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gzip_asset.py"
+            "${SETUP_PORTAL_HTML}" "${SETUP_PORTAL_GZ}"
+    DEPENDS "${SETUP_PORTAL_HTML}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gzip_asset.py"
+    COMMENT "Compressing setup_portal.html -> setup_portal.html.gz"
+)
+add_custom_target(setup_portal_gz DEPENDS "${SETUP_PORTAL_GZ}")
+target_add_binary_data(${COMPONENT_LIB} "${SETUP_PORTAL_GZ}" "BINARY" DEPENDS setup_portal_gz)
+
 # Find ESP-SR component dynamically
 find_component_by_pattern("espressif__esp-sr" ESP_SR_COMPONENT ESP_SR_COMPONENT_PATH)
 if(ESP_SR_COMPONENT_PATH)
@@ -657,8 +661,6 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     STACKCHAN_ENABLE_APP_MUSIC=$<BOOL:${STACKCHAN_ENABLE_APP_MUSIC}>
     STACKCHAN_ENABLE_APP_ALARM=$<BOOL:${STACKCHAN_ENABLE_APP_ALARM}>
-    STACKCHAN_ENABLE_APP_GEMINI=$<BOOL:${STACKCHAN_ENABLE_APP_GEMINI}>
-    STACKCHAN_ENABLE_APP_MCP=$<BOOL:${STACKCHAN_ENABLE_APP_MCP}>
     STACKCHAN_ENABLE_APP_SPEAKER=$<BOOL:${STACKCHAN_ENABLE_APP_SPEAKER}>
     STACKCHAN_ENABLE_APP_VOICE=$<BOOL:${STACKCHAN_ENABLE_APP_VOICE}>
     STACKCHAN_ENABLE_APP_TV=$<BOOL:${STACKCHAN_ENABLE_APP_TV}>

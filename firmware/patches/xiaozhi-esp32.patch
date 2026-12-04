@@ -426,6 +426,30 @@ index f20185a..2c339f8 100644
      void ReadRegs(uint8_t reg, uint8_t* buffer, size_t length);
      esp_err_t ResetBus(const char* reason);
  };
+diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
+index 5b3721d..13fee44 100644
+--- a/main/boards/common/wifi_board.cc
++++ b/main/boards/common/wifi_board.cc
+@@ -5,6 +5,7 @@
+ #include "system_info.h"
+ #include "settings.h"
+ #include "assets/lang_config.h"
++#include <hal/board/hal_bridge.h>
+ 
+ #include <freertos/FreeRTOS.h>
+ #include <freertos/task.h>
+@@ -54,7 +55,10 @@ void WifiBoard::StartNetwork() {
+ 
+     // Initialize WiFi manager
+     WifiManagerConfig config;
+-    config.ssid_prefix = "Xiaozhi";
++    config.ssid_prefix = hal_bridge::get_wifi_ssid_prefix();
++    if (config.ssid_prefix.empty()) {
++        config.ssid_prefix = "StackChan";
++    }
+     config.language = Lang::CODE;
+     config.show_ota_config = true;
+     config.show_sleep_config = true;
 diff --git a/main/boards/common/wifi_board.h b/main/boards/common/wifi_board.h
 index 7ee973c..8de99db 100644
 --- a/main/boards/common/wifi_board.h

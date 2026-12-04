@@ -4,111 +4,52 @@
  * SPDX-License-Identifier: MIT
  */
 #include "hal.h"
+#include "config/config_registry.h"
+#include "storage/sd_storage_service.h"
 #include "utils/ota/ota.h"
 #include "utils/secret_logic/secret_logic.h"
 #include <mooncake_log.h>
-#include <settings.h>
 #include <board.h>
 #include <cJSON.h>
-#include <driver/sdspi_host.h>
-#include <esp_vfs_fat.h>
-#include <sdmmc_cmd.h>
 #include <algorithm>
 #include <cstdio>
 #include <dirent.h>
-#include <fstream>
 #include <memory>
 #include <sys/stat.h>
 
 static const std::string_view _tag = "HAL-AppCenter";
 
-static constexpr std::string_view _store_nvs_ns       = "app_center";
-static constexpr std::string_view _store_source_key   = "store_src";
-static constexpr std::string_view _store_custom_key   = "use_custom";
-static constexpr std::string_view _store_url_key      = "custom_url";
-static constexpr std::string_view _default_custom_url =
-    "https://raw.githubusercontent.com/NicolasChicunque/StackChan/main/store/apps.json";
-
-static constexpr const char *kSdMountPt = "/sd";
 static constexpr const char *kSdAppsDir = "/sd/apps";
 
-static bool ensure_sd_mounted(sdmmc_card_t *&out_card, bool &out_mounted_by_us)
+static int source_str_to_int(std::string_view src)
 {
-    out_card          = nullptr;
-    out_mounted_by_us = false;
-    struct stat st    = {};
-    if (stat(kSdMountPt, &st) == 0) {
-        return true;
-    }
-
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot         = SPI3_HOST;
-    host.max_freq_khz = 12000;
-
-    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_config.gpio_cs               = GPIO_NUM_4;
-    slot_config.host_id               = static_cast<spi_host_device_t>(host.slot);
-
-    esp_vfs_fat_sdmmc_mount_config_t mount_config = {};
-    mount_config.format_if_mount_failed           = false;
-    mount_config.max_files                        = 3;
-    mount_config.allocation_unit_size             = 16 * 1024;
-
-    if (esp_vfs_fat_sdspi_mount(kSdMountPt, &host, &slot_config, &mount_config, &out_card) == ESP_OK) {
-        out_mounted_by_us = true;
-        return true;
-    }
-    return false;
+    if (src == "Community") return 1;
+    if (src == "SD") return 2;
+    return 0;
 }
 
-static std::string read_sd_store_url_override()
+static const char *source_int_to_str(int source)
 {
-    static constexpr const char *kPaths[] = {
-        "/sd/config/store.txt",
-        "/sdcard/config/store.txt",
-        "/sd/store.txt",
-        "/sdcard/store.txt",
-    };
-    for (const char *path : kPaths) {
-        std::ifstream file(path);
-        if (!file.is_open()) {
-            continue;
-        }
-        std::string line;
-        if (std::getline(file, line)) {
-            while (!line.empty() &&
-                   (line.back() == '\r' || line.back() == '\n' || line.back() == ' ' || line.back() == '\t')) {
-                line.pop_back();
-            }
-            size_t start = 0;
-            while (start < line.size() && (line[start] == ' ' || line[start] == '\t')) {
-                start++;
-            }
-            line = line.substr(start);
-            if (line.rfind("http://", 0) == 0 || line.rfind("https://", 0) == 0) {
-                return line;
-            }
-        }
+    switch (std::clamp(source, 0, 2)) {
+        case 1: return "Community";
+        case 2: return "SD";
+        case 0:
+        default: return "Official";
     }
-    return "";
 }
 
 int Hal::getAppStoreSource()
 {
-    Settings settings(_store_nvs_ns.data(), false);
-    int src = settings.GetInt(_store_source_key.data(), -1);
-    if (src >= 0 && src <= 2) {
-        return src;
-    }
-    return settings.GetInt(_store_custom_key.data(), 1) != 0 ? 1 : 0;
+    return source_str_to_int(hal::config::ConfigRegistry::instance().loadAppCenterConfig().source);
 }
 
 void Hal::setAppStoreSource(int source)
 {
-    source = std::clamp(source, 0, 2);
-    Settings settings(_store_nvs_ns.data(), true);
-    settings.SetInt(_store_source_key.data(), source);
-    settings.SetInt(_store_custom_key.data(), source == 1 ? 1 : 0);
+    auto &reg = hal::config::ConfigRegistry::instance();
+    auto cfg  = reg.loadAppCenterConfig();
+    cfg.source = source_int_to_str(source);
+    std::string err;
+    reg.saveAppCenterConfig(cfg, err);
 }
 
 bool Hal::isCustomAppStoreEnabled()
@@ -123,23 +64,16 @@ void Hal::setCustomAppStoreEnabled(bool enabled)
 
 std::string Hal::getCustomAppStoreUrl()
 {
-    if (std::string sd_url = read_sd_store_url_override(); !sd_url.empty()) {
-        return sd_url;
-    }
-
-    Settings settings(_store_nvs_ns.data(), false);
-    std::string url = settings.GetString(_store_url_key.data(), "");
-    if (!url.empty()) {
-        return url;
-    }
-
-    return std::string(_default_custom_url);
+    return hal::config::ConfigRegistry::instance().loadAppCenterConfig().customUrl;
 }
 
 void Hal::setCustomAppStoreUrl(std::string_view url)
 {
-    Settings settings(_store_nvs_ns.data(), true);
-    settings.SetString(_store_url_key.data(), std::string(url));
+    auto &reg = hal::config::ConfigRegistry::instance();
+    auto cfg  = reg.loadAppCenterConfig();
+    cfg.customUrl = hal::config::truncateUtf8Bytes(url, hal::config::kMaxCustomUrlBytes);
+    std::string err;
+    reg.saveAppCenterConfig(cfg, err);
 }
 
 static std::string get_app_info_list_url(Hal &hal)
@@ -153,10 +87,10 @@ static std::string get_app_info_list_url(Hal &hal)
 static app_center::AppInfoList_t fetch_sd_app_list()
 {
     app_center::AppInfoList_t app_list;
-    sdmmc_card_t *card = nullptr;
-    bool mounted_by_us = false;
-    if (!ensure_sd_mounted(card, mounted_by_us)) {
-        mclog::tagWarn(_tag, "microSD not available for /sd/apps scan");
+    auto sd_lease = hal::storage::SdStorageService::instance().acquireMount(12000, 2000);
+    if (!sd_lease.ok()) {
+        mclog::tagWarn(_tag, "microSD unavailable for /sd/apps scan ({})",
+                       hal::storage::mountResultMessage(sd_lease.result()));
         return app_list;
     }
 
@@ -188,10 +122,6 @@ static app_center::AppInfoList_t fetch_sd_app_list()
 
     std::sort(app_list.begin(), app_list.end(),
               [](const app_center::AppInfo_t &a, const app_center::AppInfo_t &b) { return a.name < b.name; });
-
-    if (mounted_by_us && card) {
-        esp_vfs_fat_sdcard_unmount(kSdMountPt, card);
-    }
     return app_list;
 }
 
@@ -313,17 +243,12 @@ bool Hal::launchApp(std::string_view url, std::function<void(int)> onProgress)
     _on_progress = onProgress;
 
     if (url.rfind("sd://", 0) == 0) {
-        sdmmc_card_t *card = nullptr;
-        bool mounted_by_us = false;
-        if (!ensure_sd_mounted(card, mounted_by_us)) {
+        auto sd_lease = hal::storage::SdStorageService::instance().acquireMount(12000, 2000);
+        if (!sd_lease.ok()) {
             return false;
         }
         std::string filepath(url.substr(5));
-        bool ok = start_ota_from_file(filepath.c_str(), ota_callback);
-        if (!ok && mounted_by_us && card) {
-            esp_vfs_fat_sdcard_unmount(kSdMountPt, card);
-        }
-        return ok;
+        return start_ota_from_file(filepath.c_str(), ota_callback);
     }
 
     return start_ota_update(url.data(), ota_callback);

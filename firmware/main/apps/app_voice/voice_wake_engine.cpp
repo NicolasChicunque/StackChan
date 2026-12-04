@@ -254,13 +254,16 @@ bool VoiceWakeEngine::load_detector()
         _mn      = mn_name ? esp_mn_handle_from_name(mn_name) : nullptr;
         _mn_data = (_mn && mn_name) ? _mn->create(mn_name, 3000) : nullptr;
         if (_mn && _mn_data) {
-            _chunk_samples = _mn->get_samp_chunksize(_mn_data);
-            _backend       = Backend::CustomMultiNet;
-            _active_phrase = _cfg.wake_phrase;
-            _status_text   = "Custom MN7";
-            apply_sensitivity_locked();
-            _detector_loaded.store(true);
-            return true;
+            if (esp_mn_commands_alloc(_mn, _mn_data) == ESP_OK) {
+                _chunk_samples = _mn->get_samp_chunksize(_mn_data);
+                _backend       = Backend::CustomMultiNet;
+                _active_phrase = _cfg.wake_phrase;
+                _status_text   = "Custom MN7";
+                apply_sensitivity_locked();
+                _detector_loaded.store(true);
+                return true;
+            }
+            _mn->destroy(_mn_data);
         }
         if (_models) esp_srmodel_deinit(_models);
         _models  = nullptr;
@@ -302,7 +305,10 @@ void VoiceWakeEngine::unload_detector()
 
     std::lock_guard<std::mutex> lk(_mtx);
     if (_wn && _wn_data) _wn->destroy(_wn_data);
-    if (_mn && _mn_data) _mn->destroy(_mn_data);
+    if (_mn && _mn_data) {
+        esp_mn_commands_free();
+        _mn->destroy(_mn_data);
+    }
     if (_models) esp_srmodel_deinit(_models);
 
     _wn            = nullptr;
@@ -368,10 +374,13 @@ void VoiceWakeEngine::stop()
         }
     }
     unload_detector();
-    if (_psram_model_blob) {
-        heap_caps_free(_psram_model_blob);
-        _psram_model_blob = nullptr;
-        _psram_model_size = 0;
+    if (_exited.load()) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        if (_psram_model_blob) {
+            heap_caps_free(_psram_model_blob);
+            _psram_model_blob = nullptr;
+            _psram_model_size = 0;
+        }
     }
 }
 

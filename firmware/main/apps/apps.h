@@ -15,12 +15,6 @@
 #if STACKCHAN_ENABLE_APP_MUSIC
 #include "app_music_player/app_music_player.h"
 #endif
-#if STACKCHAN_ENABLE_APP_GEMINI
-#include "app_gemini/app_gemini.h"
-#endif
-#if STACKCHAN_ENABLE_APP_MCP
-#include "app_mcp/app_mcp.h"
-#endif
 #if STACKCHAN_ENABLE_APP_ALARM
 #include "app_alarm/app_alarm.h"
 #endif

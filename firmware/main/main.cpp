@@ -27,7 +27,8 @@ extern "C" void app_main(void)
     ui_hal::on_delay([](uint32_t ms) { GetHAL().delay(ms); });
     ui_hal::on_get_tick([]() { return GetHAL().millis(); });
 
-    const bool skip_mooncake = GetHAL().getXiaozhiConfig().startAiAgentOnBoot && GetHAL().getWarmRebootTarget() < 0;
+    const bool skip_mooncake = GetHAL().getXiaozhiConfig().startAiAgentOnBoot &&
+                               GetHAL().getWarmRebootTarget() < 0 && GetHAL().getWarmRebootTargetName().empty();
 
     if (!skip_mooncake) {
         // Install apps
@@ -44,12 +45,6 @@ extern "C" void app_main(void)
 #if STACKCHAN_ENABLE_APP_MUSIC
         hal_toggles::register_app_id(hal_toggles::App::Music,
                                      GetMooncake().installApp(std::make_unique<AppMusicPlayer>()));
-#endif
-#if STACKCHAN_ENABLE_APP_GEMINI
-        hal_toggles::register_app_id(hal_toggles::App::Gemini, GetMooncake().installApp(std::make_unique<AppGemini>()));
-#endif
-#if STACKCHAN_ENABLE_APP_MCP
-        hal_toggles::register_app_id(hal_toggles::App::Mcp, GetMooncake().installApp(std::make_unique<AppMcp>()));
 #endif
 #if STACKCHAN_ENABLE_APP_ALARM
         const int alarm_app_id = GetMooncake().installApp(std::make_unique<AppAlarm>());

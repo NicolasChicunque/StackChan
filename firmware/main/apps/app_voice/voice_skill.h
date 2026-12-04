@@ -142,11 +142,6 @@ public:
             props);
         add_prop(props, "action", "STRING", "Playback action.");
         add_required(p_ctrl, "action");
-
-        begin_tool(fn_array, "set_volume", "Set speaker volume (`level` 10..100) or relative `delta` (-30..+30).",
-                   props);
-        add_prop(props, "level", "INTEGER");
-        add_prop(props, "delta", "INTEGER");
     }
 
     std::string promptSummary() const override { return "Music (" + MusicEngine::instance().listSummary() + ")"; }
@@ -182,17 +177,6 @@ public:
             else out_msg = "Unknown music action";
             return true;
         }
-        if (name == "set_volume") {
-            int level = -1, delta = 0;
-            if (args && cJSON_IsObject(args)) {
-                if (cJSON* jl = cJSON_GetObjectItem(args, "level"); jl && cJSON_IsNumber(jl)) level = jl->valueint;
-                if (cJSON* jd = cJSON_GetObjectItem(args, "delta"); jd && cJSON_IsNumber(jd)) delta = jd->valueint;
-            }
-            if (level >= 0) out_msg = music.setVolume(level);
-            else if (delta != 0) out_msg = music.changeVolume(delta);
-            else out_msg = "Volume unchanged";
-            return true;
-        }
         return false;
     }
 
@@ -226,7 +210,16 @@ public:
  */
 class RobotVoiceSkill : public IVoiceSkill {
 public:
-    explicit RobotVoiceSkill(std::function<void(bool)> on_set_dance) : _on_set_dance(std::move(on_set_dance)) {}
+    using LedCallback = std::function<void(bool override_en, uint8_t r, uint8_t g, uint8_t b)>;
+    using SeeCallback = std::function<bool(std::string& out_err)>;
+
+    explicit RobotVoiceSkill(std::function<void(bool)> on_set_dance, LedCallback on_set_led = {},
+                             SeeCallback on_camera_see = {})
+        : _on_set_dance(std::move(on_set_dance)),
+          _on_set_led(std::move(on_set_led)),
+          _on_camera_see(std::move(on_camera_see))
+    {
+    }
 
     void start() override {}
     void stop() override {}
@@ -246,19 +239,45 @@ public:
         cJSON* p_dev = begin_tool(
             fn_array, "device_control",
             "Read device status/battery/Wi-Fi/IP/brightness/volume (`status` or `battery`), set screen `brightness` "
-            "(`value` 10..100 or `delta` -30..+30), or switch `avatar` (`mode`: classic, custom, or full).",
+            "(`value` 10..100 or `delta` -30..+30), control RGB `led` (`color`: auto, off, red, green, blue, cyan, "
+            "purple, yellow, orange, white, or `r`/`g`/`b` 0..255), or switch `avatar` (`mode`: classic, custom, full).",
             props);
-        add_prop(props, "action", "STRING", "status, battery, brightness, or avatar.");
-        add_prop(props, "value", "INTEGER", "Target screen brightness 10..100.");
-        add_prop(props, "delta", "INTEGER", "Relative brightness change -30..+30.");
+        add_prop(props, "action", "STRING", "status, battery, brightness, volume, led, or avatar.");
+        add_prop(props, "value", "INTEGER", "Target screen brightness or volume 10..100.");
+        add_prop(props, "delta", "INTEGER", "Relative brightness or volume change -30..+30.");
         add_prop(props, "mode", "STRING", "For avatar action: classic, custom, or full.");
+        add_prop(props, "color", "STRING", "For led action: auto, off, red, green, blue, cyan, purple, yellow, orange, white.");
+        add_prop(props, "r", "INTEGER", "Red 0..255 for led action.");
+        add_prop(props, "g", "INTEGER", "Green 0..255 for led action.");
+        add_prop(props, "b", "INTEGER", "Blue 0..255 for led action.");
         add_required(p_dev, "action");
+
+        begin_tool(fn_array, "set_volume", "Set speaker volume (`level` 10..100) or relative `delta` (-30..+30).",
+                   props);
+        add_prop(props, "level", "INTEGER");
+        add_prop(props, "delta", "INTEGER");
+
+        begin_tool(fn_array, "camera_see",
+                   "Capture a live photo from StackChan's camera so you can see what is in front of the robot and "
+                   "describe it to the user.",
+                   props);
     }
 
-    std::string promptSummary() const override { return "Robot movement/dance & Device status/battery/brightness"; }
+    std::string promptSummary() const override
+    {
+        return "Robot movement/dance & Device volume/brightness/led/camera/avatar/status";
+    }
 
     bool handleTool(const std::string& name, const cJSON* args, std::string& out_msg) override
     {
+        if (name == "camera_see") {
+            out_msg = handle_camera_see();
+            return true;
+        }
+        if (name == "set_volume") {
+            out_msg = handle_set_volume(args);
+            return true;
+        }
         if (name == "device_control") {
             out_msg = handle_device_control(args);
             return true;
@@ -319,11 +338,72 @@ public:
     VoiceSkillStatus getStatus() const override { return VoiceSkillStatus{}; }
 
 private:
-    static std::string handle_device_control(const cJSON* args)
+    static std::string handle_set_volume(const cJSON* args)
+    {
+        using namespace voice_skill_detail;
+        auto& hal = GetHAL();
+        int level = arg_int(args, "level", -1);
+        if (level < 0) {
+            level = arg_int(args, "value", -1);
+        }
+        const int delta = arg_int(args, "delta", 0);
+        int cur         = static_cast<int>(hal.getSpeakerVolume());
+        if (level >= 0) {
+            cur = std::clamp(level, 10, 100);
+        } else if (delta != 0) {
+            cur = std::clamp(cur + delta, 10, 100);
+        } else {
+            return "Speaker volume is " + std::to_string(cur) + "%";
+        }
+        hal.setSpeakerVolume(static_cast<uint8_t>(cur), true);
+        return "Volume set to " + std::to_string(cur) + "%";
+    }
+
+    std::string handle_device_control(const cJSON* args) const
     {
         using namespace voice_skill_detail;
         const std::string act = arg_str(args, "action");
         auto& hal             = GetHAL();
+
+        if (act == "volume") {
+            return handle_set_volume(args);
+        }
+        if (act == "see" || act == "camera") {
+            return handle_camera_see();
+        }
+
+        if (act == "led" || act == "rgb" || act == "lights") {
+            const std::string color = arg_str(args, "color");
+            if (color == "auto" || color == "default" || color == "reset") {
+                if (_on_set_led) _on_set_led(false, 0, 0, 0);
+                return "LED lights set to automatic mode";
+            }
+            int r = arg_int(args, "r", -1);
+            int g = arg_int(args, "g", -1);
+            int b = arg_int(args, "b", -1);
+            if (r >= 0 || g >= 0 || b >= 0) {
+                uint8_t ur = static_cast<uint8_t>(std::clamp(r < 0 ? 0 : r, 0, 255));
+                uint8_t ug = static_cast<uint8_t>(std::clamp(g < 0 ? 0 : g, 0, 255));
+                uint8_t ub = static_cast<uint8_t>(std::clamp(b < 0 ? 0 : b, 0, 255));
+                if (_on_set_led) _on_set_led(true, ur, ug, ub);
+                else hal.showRgbColor(ur, ug, ub);
+                return "LED color updated";
+            }
+            uint8_t ur = 0, ug = 0, ub = 0;
+            if (color == "off" || color == "black") { ur = 0; ug = 0; ub = 0; }
+            else if (color == "red") { ur = 220; ug = 20; ub = 20; }
+            else if (color == "green") { ur = 20; ug = 200; ub = 40; }
+            else if (color == "blue") { ur = 20; ug = 80; ub = 230; }
+            else if (color == "cyan" || color == "teal") { ur = 0; ug = 200; ub = 210; }
+            else if (color == "purple" || color == "magenta") { ur = 170; ug = 30; ub = 220; }
+            else if (color == "yellow") { ur = 220; ug = 180; ub = 10; }
+            else if (color == "orange") { ur = 230; ug = 100; ub = 10; }
+            else if (color == "white") { ur = 180; ug = 180; ub = 180; }
+            else return "Specify color (auto, off, red, green, blue, cyan, purple, yellow, orange, white) or r/g/b";
+            if (_on_set_led) _on_set_led(true, ur, ug, ub);
+            else hal.showRgbColor(ur, ug, ub);
+            return "LED lights set to " + color;
+        }
 
         if (act == "avatar") {
             const std::string mode = arg_str(args, "mode");
@@ -380,5 +460,17 @@ private:
         return "Unknown device action";
     }
 
+    std::string handle_camera_see() const
+    {
+        if (!_on_camera_see) return "Camera vision is not connected";
+        std::string err;
+        if (!_on_camera_see(err)) {
+            return err.empty() ? "Camera capture failed" : ("Camera error: " + err);
+        }
+        return "Live camera photo captured and sent to your visual input. Describe concisely what you see.";
+    }
+
     std::function<void(bool)> _on_set_dance;
+    LedCallback _on_set_led;
+    SeeCallback _on_camera_see;
 };

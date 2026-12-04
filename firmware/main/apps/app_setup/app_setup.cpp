@@ -45,17 +45,11 @@ void AppSetup::onOpen()
 
     _menu_sections = {
         {
-            "Wi-Fi",
-            {{"Change Wi-Fi",
-              [&]() {
-                  _destroy_menu    = true;
-                  _need_warm_reset = true;
-                  _worker          = std::make_unique<WifiSetupWorker>();
-              }},
-             {"Testing service",
+            "Connectivity",
+            {{"Wi-Fi & Web Setup",
               [&]() {
                   _destroy_menu = true;
-                  _worker       = std::make_unique<NetworkTestWorker>();
+                  _worker       = std::make_unique<WebSetupWorker>(false);
               }}},
         },
         {
@@ -87,21 +81,6 @@ void AppSetup::onOpen()
               }}},
         },
         {
-            "AI.Agent",
-            {{"General",
-              [&]() {
-                  _destroy_menu    = true;
-                  _need_warm_reset = true;
-                  _worker          = std::make_unique<XiaozhiGeneralWorker>();
-              }},
-             {"Power Saving",
-              [&]() {
-                  _destroy_menu    = true;
-                  _need_warm_reset = true;
-                  _worker          = std::make_unique<XiaozhiPowerSavingWorker>();
-              }}},
-        },
-        {
             "Hardware Test",
             {{"Servo",
               [&]() {
@@ -120,45 +99,56 @@ void AppSetup::onOpen()
               }}},
         },
         {
-            "Account",
-            {{"Unbind & Reset",
-              [&]() {
-                  _destroy_menu    = true;
-                  _need_warm_reset = true;
-                  _worker          = std::make_unique<AccountWorker>();
-              }}},
-        },
-        {
-            "Firmware",
-            {
-                {fmt::format("Version:  {}", common::FirmwareVersion),
-                 [&]() {
-                     _magic_count++;
-                     if (_magic_count >= 10) {
-                         _magic_count  = 0;
-                         _destroy_menu = true;
-                         _worker       = std::make_unique<FwVersionWorker>();
-                     }
-                 }},
-                {"Check for Updates",
-                 [&]() {
-                     _destroy_menu    = true;
-                     _need_warm_reset = true;
-                     _worker          = std::make_unique<SystemUpdateWorker>();
-                 }},
-                //  {"Factory Reset",
-                //   [&]() {
-                //       _destroy_menu = true;
-                //       _worker       = std::make_unique<FactoryResetWorker>();
-                //   }}
-            },
-        },
-        {
-            "Apps",
+            "Apps & Updates",
             {{"App visibility",
               [&]() {
                   _destroy_menu = true;
                   _worker       = std::make_unique<FeatureToggleWorker>();
+              }},
+             {fmt::format("Version:  {}", common::FirmwareVersion),
+              [&]() {
+                  _magic_count++;
+                  if (_magic_count >= 10) {
+                      _magic_count  = 0;
+                      _destroy_menu = true;
+                      _worker       = std::make_unique<FwVersionWorker>();
+                  }
+              }},
+             {"Check for Updates",
+              [&]() {
+                  _destroy_menu    = true;
+                  _need_warm_reset = true;
+                  _worker          = std::make_unique<SystemUpdateWorker>();
+              }}},
+        },
+        {
+            "Advanced",
+            {{"Import from microSD",
+              [&]() {
+                  _destroy_menu = true;
+                  _worker       = std::make_unique<SdImportWorker>();
+              }},
+             {"AI.Agent General",
+              [&]() {
+                  _destroy_menu    = true;
+                  _need_warm_reset = true;
+                  _worker          = std::make_unique<XiaozhiGeneralWorker>();
+              }},
+             {"AI.Agent Power",
+              [&]() {
+                  _destroy_menu    = true;
+                  _need_warm_reset = true;
+                  _worker          = std::make_unique<XiaozhiPowerSavingWorker>();
+              }},
+             {"M5Stack Account",
+              [&]() {
+                  _destroy_menu = true;
+                  _worker       = std::make_unique<AccountWorker>();
+              }},
+             {"Factory Reset",
+              [&]() {
+                  _destroy_menu = true;
+                  _worker       = std::make_unique<FactoryResetWorker>();
               }}},
         },
     };
@@ -212,6 +202,6 @@ void AppSetup::onClose()
     view::destroy_status_bar();
 
     if (_need_warm_reset) {
-        GetHAL().requestWarmReboot(8);
+        GetHAL().requestWarmRebootByName("SETUP");
     }
 }

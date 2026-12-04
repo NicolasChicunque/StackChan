@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StackChan Web Setup</title>
+<style>
+:root{--bg:#0b0f1a;--card:#151b2e;--hi:#232c4a;--teal:#2dd4bf;--blue:#3b82f6;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--txt:#e2e8f0;--dim:#94a3b8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:780px;margin:0 auto;padding:12px}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--card);padding:12px 14px;border-radius:14px;margin-bottom:10px}
+h1{font-size:18px;margin:0;color:#fff}
+.pills{display:flex;flex-wrap:wrap;gap:6px;font-size:12px}
+.pill{padding:3px 9px;border-radius:12px;background:var(--hi);color:var(--txt)}
+.pill.ok{background:#14532d;color:#86efac}.pill.warn{background:#78350f;color:#fcd34d}.pill.err{background:#7f1d1d;color:#fca5a5}
+.bar{height:8px;background:var(--hi);border-radius:6px;overflow:hidden;margin-top:6px}
+.bar>div{height:100%;background:var(--teal);transition:width .2s}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.tab{border:0;border-radius:10px;padding:8px 12px;background:var(--card);color:var(--dim);cursor:pointer;font-weight:600}
+.tab.active{background:var(--teal);color:#062825}
+.card{background:var(--card);border-radius:14px;padding:14px;margin-bottom:10px}
+.row{margin-bottom:10px}
+label{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
+input[type=text],input[type=password],input[type=number],select,textarea{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--hi);background:var(--bg);color:#fff;font:inherit}
+textarea{min-height:84px;resize:vertical}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.grid2{grid-template-columns:1fr}}
+.btn{border:0;border-radius:10px;padding:9px 14px;background:var(--teal);color:#062825;font-weight:700;cursor:pointer}
+.btn.sec{background:var(--hi);color:#fff}.btn.blue{background:var(--blue);color:#fff}.btn.red{background:var(--red);color:#fff}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.list-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--bg);border-radius:8px;margin-bottom:6px}
+.muted{font-size:12px;color:var(--dim)}
+.toast{padding:10px 12px;border-radius:10px;margin-bottom:10px;display:none}
+.toast.show{display:block}.toast.ok{background:#14532d;color:#dcfce7}.toast.err{background:#7f1d1d;color:#fee2e2}.toast.warn{background:#78350f;color:#fef3c7}
+.status-box{padding:10px 12px;border-radius:10px;margin-top:10px;line-height:1.45}
+.status-box.ok{background:#14532d;color:#dcfce7;border:1px solid #22c55e}
+.status-box.err{background:#7f1d1d;color:#fee2e2;border:1px solid #ef4444}
+.status-box.warn{background:#78350f;color:#fef3c7;border:1px solid #f59e0b}
+.status-box.hide{display:none}
+.chk{display:flex;align-items:center;gap:8px;margin:6px 0}
+.chk input{width:18px;height:18px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="hdrTitle">StackChan Setup</h1>
+      <div class="muted" id="hdrSub">Loading configuration...</div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pillMode">MODE</span>
+      <span class="pill" id="pillSd">SD</span>
+      <span class="pill" id="pillNvs">NVS --/378</span>
+    </div>
+  </header>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="card hide" id="authBanner">
+    <strong>Authorization Required</strong>
+    <p class="muted" style="margin:6px 0">Opened manually by IP without scanning the screen QR. Tap <strong>Authorize</strong> on StackChan's display to unlock saving.</p>
+  </div>
+
+  <div class="tabs" id="tabs"></div>
+  <div id="panels"></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const utf8Len = s => new TextEncoder().encode(s || '').length;
+
+let state = { mode: 'lan', authorized: false, token: '', sd: { mounted: false, fat32: false }, nvs: { used: 0, total: 378 }, sections: {} };
+let pendingEdits = {};
+let activeTab = '';
+let pollTimer = null;
+let wfPollTimer = null;
+let wfStatusState = null;
+
+function getNonce() {
+  let n = sessionStorage.getItem('sc_nonce');
+  if (!n) {
+    const b = new Uint8Array(8);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (let i = 0; i < 8; i++) b[i] = Math.floor(Math.random() * 256);
+    n = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem('sc_nonce', n);
+  }
+  return n;
+}
+
+(function initTokenFromUrl() {
+  const p = new URLSearchParams(location.search);
+  const t = p.get('t');
+  if (t) {
+    state.token = t;
+    sessionStorage.setItem('sc_tok', t);
+  } else {
+    state.token = sessionStorage.getItem('sc_tok') || '';
+  }
+})();
+
+function toast(msg, kind = 'ok') {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = 'toast show ' + kind;
+}
+
+async function api(path, method = 'GET', body = null) {
+  const headers = {};
+  if (state.token) headers['X-Setup-Token'] = state.token;
+  if (method !== 'GET' && body !== null) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(path, { method, headers, body: body !== null ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { error: 'parse', message: text }; }
+  if (!res.ok) {
+    const err = new Error(data.message || data.error || ('HTTP ' + res.status));
+    err.code = data.error || ('http_' + res.status);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function browserPosixTz() {
+  const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const known = {
+    'America/New_York': 'EST5EDT,M3.2.0,M11.1.0',
+    'America/Chicago': 'CST6CDT,M3.2.0,M11.1.0',
+    'America/Denver': 'MST7MDT,M3.2.0,M11.1.0',
+    'America/Los_Angeles': 'PST8PDT,M3.2.0,M11.1.0',
+    'America/Bogota': 'UTC5',
+    'America/Lima': 'UTC5',
+    'America/Mexico_City': 'CST6',
+    'America/Sao_Paulo': 'UTC3',
+    'America/Buenos_Aires': 'UTC3',
+    'Europe/London': 'GMT0BST,M3.5.0/1,M10.5.0',
+    'Europe/Paris': 'CET-1CEST,M3.5.0,M10.5.0/3',
+    'Europe/Berlin': 'CET-1CEST,M3.5.0,M10.5.0/3',
+    'Europe/Madrid': 'CET-1CEST,M3.5.0,M10.5.0/3',
+    'Asia/Tokyo': 'JST-9',
+    'Asia/Shanghai': 'CST-8',
+    'Asia/Seoul': 'KST-9',
+    'Australia/Sydney': 'AEST-10AEDT,M10.1.0,M4.1.0/3'
+  };
+  if (known[tzName]) return known[tzName];
+  const mins = new Date(2026, 0, 1).getTimezoneOffset();
+  const sign = mins >= 0 ? '' : '-';
+  const abs = Math.abs(mins);
+  const h = Math.floor(abs / 60), m = abs % 60;
+  return m === 0 ? `UTC${sign}${h}` : `UTC${sign}${h}:${String(m).padStart(2, '0')}`;
+}
+
+function updateHeader() {
+  const dev = state.sections.device || {};
+  $('#hdrTitle').textContent = (dev.robot_name || 'StackChan') + ' Web Setup';
+  $('#hdrSub').textContent = state.mode === 'softap' ? 'SoftAP Provisioning (192.168.4.1)' : 'Local Wi-Fi Portal';
+  const pm = $('#pillMode');
+  pm.textContent = state.mode === 'softap' ? 'SoftAP Open' : (state.authorized ? 'LAN Authorized' : 'LAN Locked');
+  pm.className = 'pill ' + (state.mode === 'softap' || state.authorized ? 'ok' : 'warn');
+
+  const ps = $('#pillSd');
+  ps.textContent = state.sd.fat32 ? 'SD: FAT32 OK' : (state.sd.mounted ? 'SD: Not FAT32' : 'SD: None');
+  ps.className = 'pill ' + (state.sd.fat32 ? 'ok' : 'warn');
+
+  const used = state.nvs.used || 0, tot = state.nvs.total || 378;
+  const pn = $('#pillNvs');
+  pn.textContent = `NVS ${used}/${tot}`;
+  pn.className = 'pill ' + (used > 250 ? 'err' : (used > 210 ? 'warn' : 'ok'));
+
+  $('#authBanner').classList.toggle('hide', state.mode === 'softap' || state.authorized);
+}
+
+function startAuthPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  if (state.mode === 'softap' || state.authorized) return;
+  pollTimer = setInterval(async () => {
+    try {
+      const r = await api('/api/auth/poll?nonce=' + encodeURIComponent(getNonce()));
+      if (r.authorized && r.token) {
+        state.token = r.token;
+        state.authorized = true;
+        sessionStorage.setItem('sc_tok', r.token);
+        clearInterval(pollTimer);
+        pollTimer = null;
+        updateHeader();
+        toast('Browser authorized via robot screen!', 'ok');
+      }
+    } catch {}
+  }, 1500);
+}
+
+const TAB_DEFS = [
+  ['wifi', 'Wi-Fi'],
+  ['device', 'Device'],
+  ['voice', 'Voice & AI'],
+  ['tv', 'TV'],
+  ['music', 'Music'],
+  ['app_center', 'App Center'],
+  ['apps', 'Launcher'],
+  ['backup', 'Backup & SD']
+];
+
+function renderTabs() {
+  const avail = TAB_DEFS.filter(([id]) => id === 'backup' || state.sections[id]);
+  if (!activeTab || !avail.some(([id]) => id === activeTab)) activeTab = avail[0][0];
+  $('#tabs').innerHTML = avail.map(([id, title]) =>
+    `<button class="tab ${id === activeTab ? 'active' : ''}" onclick="switchTab('${id}')">${esc(title)}</button>`
+  ).join('');
+  renderActivePanel();
+}
+
+function snapshotActiveTab() {
+  if (activeTab === 'device' && $('#devName')) {
+    const d = collectDevice();
+    state.sections.device = { ...state.sections.device, ...d };
+    pendingEdits.device = d;
+  } else if (activeTab === 'voice' && $('#vModel')) {
+    const v = collectVoice();
+    state.sections.voice = { ...state.sections.voice, ...v };
+    pendingEdits.voice = v;
+  } else if (activeTab === 'app_center' && $('#acSrc')) {
+    const ac = { source: $('#acSrc').value, custom_url: $('#acUrl').value };
+    state.sections.app_center = ac;
+    pendingEdits.app_center = ac;
+  }
+}
+
+function switchTab(id) {
+  snapshotActiveTab();
+  activeTab = id;
+  renderTabs();
+}
+
+function renderActivePanel() {
+  const s = state.sections;
+  const p = $('#panels');
+  if (activeTab === 'wifi') {
+    const nets = (s.wifi && s.wifi.networks) || [];
+    p.innerHTML = `<div class="card">
+      <div class="actions" style="margin-top:0;margin-bottom:10px">
+        <button class="btn blue" id="btnScanWifi" onclick="scanWifi(true)">Scan 2.4 GHz Wi-Fi</button>
+        <span class="muted" style="align-self:center">Max 5 saved networks in NVS</span>
+      </div>
+      <div id="scanResults" class="row"></div>
+      <div class="grid2">
+        <div class="row"><label>SSID (2.4 GHz)</label><input id="wfSsid" type="text" maxlength="32" placeholder="Home Wi-Fi"></div>
+        <div class="row"><label>Password (leave empty for open)</label><input id="wfPass" type="password" maxlength="64"></div>
+      </div>
+      <div class="actions">
+        ${state.mode === 'softap'
+          ? `<button class="btn" id="wfSubmitBtn" onclick="saveAndConnectSoftAp()">Save &amp; Connect</button>`
+          : `<button class="btn" id="wfSubmitBtn" onclick="switchLanWifi()">${nets.length ? 'Switch Wi-Fi' : 'Connect Wi-Fi'}</button>
+             ${nets.length === 0 ? `<button class="btn sec" onclick="switchToSoftAp()">Open Hotspot (SoftAP)</button>` : ''}`}
+      </div>
+      <div id="wfStatus" class="status-box ${wfStatusState ? wfStatusState.kind : 'hide'}">${wfStatusState ? wfStatusState.html : ''}</div>
+    </div>
+    <div class="card">
+      <strong>Saved Networks (${nets.length}/5)</strong>
+      <div style="margin-top:8px">${nets.length ? nets.map(n => `
+        <div class="list-item">
+          <span>${esc(n.ssid)} ${n.channel ? `<span class="muted">ch ${n.channel}</span>` : ''}</span>
+          <div class="actions" style="margin-top:0">
+            <button class="btn sec" data-ssid="${esc(n.ssid)}" onclick="wifiDefault(this.dataset.ssid)">Use First</button>
+            <button class="btn red" data-ssid="${esc(n.ssid)}" onclick="wifiRemove(this.dataset.ssid)">Remove</button>
+          </div>
+        </div>`).join('') : `<div class="muted">${state.mode === 'softap' ? 'No saved Wi-Fi networks yet.' : 'No saved Wi-Fi networks in NVS. Connect to one above before restarting, or tap Open Hotspot.'}</div>`}
+      </div>
+    </div>`;
+  } else if (activeTab === 'device') {
+    const d = s.device || {};
+    p.innerHTML = `<div class="card">
+      <div class="grid2">
+        <div class="row"><label>Robot Name (<span id="cntName">0</span>/24 UTF-8 B)</label><input id="devName" type="text" value="${esc(d.robot_name || 'StackChan')}" oninput="updateCounters()"></div>
+        <div class="row"><label>Timezone (POSIX TZ)</label>
+          <div style="display:flex;gap:6px"><input id="devTz" type="text" value="${esc(d.timezone || 'GMT0')}"><button class="btn sec" type="button" onclick="$('#devTz').value=browserPosixTz()">Use Browser Timezone</button></div>
+        </div>
+        <div class="row"><label>Avatar Style</label><select id="devAv">
+          <option value="0" ${d.avatar_style==0?'selected':''}>Classic</option>
+          <option value="1" ${d.avatar_style==1?'selected':''}>Custom</option>
+          <option value="2" ${d.avatar_style==2?'selected':''}>FullFace</option>
+        </select></div>
+        <div class="row"><label>Status Bar</label><select id="devSb">
+          <option value="0" ${d.status_bar_mode==0?'selected':''}>Fixed (38px)</option>
+          <option value="1" ${d.status_bar_mode==1?'selected':''}>AutoHide</option>
+        </select></div>
+        <div class="row"><label>Brightness (1..100)</label><input id="devBr" type="number" min="1" max="100" value="${d.brightness ?? 80}"></div>
+        <div class="row"><label>Speaker Volume (0..100)</label><input id="devVol" type="number" min="0" max="100" value="${d.volume ?? 70}"></div>
+      </div>
+      <div class="actions"><button class="btn" onclick="saveSection('device', collectDevice())">Save Device</button></div>
+    </div>`;
+    updateCounters();
+  } else if (activeTab === 'voice') {
+    const v = s.voice || {};
+    const voices = ['Charon','Puck','Kore','Aoede','Fenrir','Zephyr','Orus','Leda'];
+    p.innerHTML = `<div class="card">
+      <div class="grid2">
+        <div class="row"><label>Gemini API Key (${v.api_key_set ? 'Saved: ' + esc(v.api_key_preview) : 'Not set'})</label>
+          <input id="vKey" type="password" placeholder="Leave blank to keep current">
+          <label class="chk"><input id="vClearKey" type="checkbox"> Clear saved API key</label>
+        </div>
+        <div class="row"><label>Model</label><input id="vModel" type="text" value="${esc(v.model || 'gemini-3.8-live')}"></div>
+        <div class="row"><label>Voice</label><select id="vVoice">${voices.map(x => `<option value="${x}" ${v.voice===x?'selected':''}>${x}</option>`).join('')}</select></div>
+        <div class="row"><label>Personality Preset</label><select id="vPreset">
+          <option value="0" ${v.personality_preset==0?'selected':''}>Companion</option>
+          <option value="1" ${v.personality_preset==1?'selected':''}>Playful</option>
+          <option value="2" ${v.personality_preset==2?'selected':''}>Concise</option>
+          <option value="3" ${v.personality_preset==3?'selected':''}>Tutor</option>
+          <option value="4" ${v.personality_preset==4?'selected':''}>Custom Prompt</option>
+        </select></div>
+      </div>
+      <div class="row"><label>Custom Personality / System Prompt (<span id="cntPrompt">0</span>/400 NVS B ${state.sd.fat32 ? '— SD extends to 4096 B' : '— no FAT32 SD'})</label>
+        <textarea id="vPrompt" oninput="updateCounters()">${esc(v.system_prompt || '')}</textarea>
+        <div class="muted err hide" id="promptWarn" style="color:#fca5a5">Exceeds 400 UTF-8 bytes without FAT32 microSD; saving will be rejected.</div>
+      </div>
+      <div class="grid2">
+        <div class="row"><label>Wake Phrase</label><input id="vWake" type="text" value="${esc(v.wake_phrase || 'Hi StackChan')}"></div>
+        <div class="row"><label>Pitch % (85..130)</label><input id="vPitch" type="number" min="85" max="130" value="${v.pitch_pct ?? 100}"></div>
+        <div class="row"><label>Wake Sensitivity (10..95)</label><input id="vWakeS" type="number" min="10" max="95" value="${v.wake_sens ?? 75}"></div>
+        <div class="row"><label>Mic Sensitivity (10..100)</label><input id="vMic" type="number" min="10" max="100" value="${v.mic_sens ?? 75}"></div>
+        <div class="row"><label>Sleep Timeout</label><select id="vTo">
+          ${[30,60,120,300].map(t => `<option value="${t}" ${v.listen_timeout_s==t?'selected':''}>${t}s</option>`).join('')}
+        </select></div>
+      </div>
+      <div class="actions">
+        <label class="chk"><input id="vSpkMv" type="checkbox" ${v.speak_move!==false?'checked':''}> Speak Move</label>
+        <label class="chk"><input id="vDance" type="checkbox" ${v.dance!==false?'checked':''}> Dance</label>
+        <label class="chk"><input id="vSearch" type="checkbox" ${v.google_search!==false?'checked':''}> Google Search</label>
+      </div>
+      <div class="actions"><button class="btn" onclick="saveSection('voice', collectVoice())">Save Voice &amp; AI</button></div>
+    </div>`;
+    updateCounters();
+  } else if (activeTab === 'tv') {
+    const t = s.tv || { active_idx: 0, tv_list: [], learned_apps: [] };
+    p.innerHTML = `<div class="card">
+      <strong>Saved TVs (${t.tv_list.length}/6)</strong>
+      <div id="tvRows" style="margin-top:8px">${t.tv_list.map((d, i) => `
+        <div class="list-item"><span>${esc(d.name)} (${esc(d.ip)})${d.mac ? ` <span class="muted">${esc(d.mac)}</span>` : ''} ${i===t.active_idx?'<strong>[Active]</strong>':''}</span>
+          <button class="btn red" onclick="removeTv(${i})">Delete</button></div>`).join('')}</div>
+      <div class="grid2" style="margin-top:8px">
+        <input id="tvIp" type="text" placeholder="TV IP (e.g. 192.168.1.50)">
+        <input id="tvName" type="text" placeholder="Living Room TV">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="tvMac" type="text" maxlength="17" placeholder="MAC for Wake-on-LAN (optional, auto-learned on connect)">
+      </div>
+      <div class="actions"><button class="btn" onclick="addTv()">Add TV</button></div>
+    </div>
+    <div class="card">
+      <strong>Learned TV Quick Apps (${t.learned_apps.length}/12)</strong>
+      <div style="margin-top:8px">${t.learned_apps.map((a, i) => `
+        <div class="list-item"><span>${esc(a.label)} <span class="muted">${esc(a.package)}</span></span>
+          <button class="btn red" onclick="removeTvApp(${i})">Delete</button></div>`).join('') || '<div class="muted">None</div>'}</div>
+    </div>`;
+  } else if (activeTab === 'music') {
+    const m = s.music || { stations: [], loop_mode: 0, shuffle: false, lights: true, move: true };
+    p.innerHTML = `<div class="card">
+      <strong>NVS Radio Stations (${m.stations.length}/8)</strong>
+      <div style="margin-top:8px">${m.stations.map((st, i) => `
+        <div class="list-item"><span>${esc(st.name)} <span class="muted">${esc(st.url)}</span></span>
+          <button class="btn red" onclick="removeStation(${i})">Delete</button></div>`).join('') || '<div class="muted">Using built-in stations only</div>'}</div>
+      <div class="grid2" style="margin-top:8px">
+        <input id="radName" type="text" placeholder="Station Name">
+        <input id="radUrl" type="text" placeholder="https://stream.example.com/radio.mp3">
+      </div>
+      <div class="actions">
+        <button class="btn sec" onclick="addStation()">Add Station</button>
+        <label class="chk"><input id="mShuf" type="checkbox" ${m.shuffle?'checked':''}> Shuffle</label>
+        <label class="chk"><input id="mLights" type="checkbox" ${m.lights!==false?'checked':''}> Lights</label>
+        <label class="chk"><input id="mMove" type="checkbox" ${m.move!==false?'checked':''}> Dance</label>
+        <button class="btn" onclick="saveMusicPrefs()">Save Music Prefs</button>
+      </div>
+    </div>`;
+  } else if (activeTab === 'app_center') {
+    const a = s.app_center || {};
+    p.innerHTML = `<div class="card">
+      <div class="row"><label>Store Catalog Source</label><select id="acSrc">
+        <option value="Official" ${a.source==='Official'?'selected':''}>Official M5Stack</option>
+        <option value="Community" ${a.source==='Community'?'selected':''}>Community Store</option>
+        <option value="SD" ${a.source==='SD'?'selected':''}>microSD (/sd/apps)</option>
+      </select></div>
+      <div class="row"><label>Custom Store URL (max 192 B)</label><input id="acUrl" type="text" maxlength="192" value="${esc(a.custom_url || '')}"></div>
+      <div class="actions"><button class="btn" onclick="saveSection('app_center', {source:$('#acSrc').value, custom_url:$('#acUrl').value})">Save App Center</button></div>
+    </div>`;
+  } else if (activeTab === 'apps') {
+    const names = ['AI.AGENT','AVATAR','ESPNOW.REMOTE','APP.CENTER','EZDATA','DANCE','MUSIC','ALARM'];
+    const mask = (s.apps && s.apps.visible_mask) ?? 255;
+    p.innerHTML = `<div class="card">
+      <strong>Launcher App Visibility</strong>
+      <div class="grid2" style="margin-top:8px">${names.map((n, i) => `
+        <label class="chk"><input type="checkbox" class="appChk" data-bit="${i}" ${(mask & (1<<i))?'checked':''}> ${esc(n)}</label>`).join('')}
+      </div>
+      <div class="actions"><button class="btn" onclick="saveAppsMask()">Save Launcher Visibility</button></div>
+    </div>`;
+  } else if (activeTab === 'backup') {
+    p.innerHTML = `<div class="card">
+      <strong>Browser JSON Backup</strong>
+      <p class="muted">Secrets (API key and Wi-Fi passwords) are omitted in exports and preserved when restoring blank/omitted fields.</p>
+      <div class="actions">
+        <button class="btn blue" onclick="downloadBackup()">Download Backup</button>
+        <label class="btn sec" style="cursor:pointer">Restore Backup<input type="file" accept=".json" style="display:none" onchange="uploadBackup(this.files[0])"></label>
+      </div>
+    </div>
+    <div class="card">
+      <strong>microSD FAT32 Operations</strong>
+      <div class="actions">
+        <button class="btn" onclick="sdOp('/api/sd/import')" ${!state.sd.fat32?'disabled':''}>Import from microSD</button>
+        <button class="btn sec" onclick="sdOp('/api/sd/export')" ${!state.sd.fat32?'disabled':''}>Export to microSD</button>
+        <button class="btn red" onclick="rebootDevice()">Reboot Robot</button>
+      </div>
+    </div>`;
+  }
+}
+
+function updateCounters() {
+  const dn = $('#devName'), cn = $('#cntName');
+  if (dn && cn) cn.textContent = utf8Len(dn.value);
+  const vp = $('#vPrompt'), cp = $('#cntPrompt'), pw = $('#promptWarn');
+  if (vp && cp) {
+    const n = utf8Len(vp.value);
+    cp.textContent = n;
+    if (pw) pw.classList.toggle('hide', !(n > 400 && !state.sd.fat32));
+  }
+}
+
+function collectDevice() {
+  return {
+    robot_name: $('#devName').value,
+    timezone: $('#devTz').value,
+    avatar_style: Number($('#devAv').value),
+    status_bar_mode: Number($('#devSb').value),
+    brightness: Number($('#devBr').value),
+    volume: Number($('#devVol').value)
+  };
+}
+
+function collectVoice() {
+  const o = {
+    model: $('#vModel').value,
+    voice: $('#vVoice').value,
+    personality_preset: Number($('#vPreset').value),
+    system_prompt: $('#vPrompt').value,
+    wake_phrase: $('#vWake').value,
+    pitch_pct: Number($('#vPitch').value),
+    wake_sens: Number($('#vWakeS').value),
+    listen_timeout_s: Number($('#vTo').value),
+    mic_sens: Number($('#vMic').value),
+    speak_move: $('#vSpkMv').checked,
+    dance: $('#vDance').checked,
+    google_search: $('#vSearch').checked,
+    clear_api_key: $('#vClearKey').checked
+  };
+  const k = $('#vKey').value.trim();
+  if (k) o.api_key = k;
+  return o;
+}
+
+async function saveSection(id, payload) {
+  try {
+    const r = await api('/api/config', 'POST', { sections: { [id]: payload } });
+    if (r.nvs) state.nvs = r.nvs;
+    toast(`Saved ${id} settings.`, 'ok');
+    await loadAll();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function pickSsid(btn) {
+  const input = $('#wfSsid');
+  if (input) {
+    input.value = btn.dataset.ssid || '';
+    input.focus();
+  }
+}
+
+function setWifiStatus(kind, html) {
+  wfStatusState = html ? { kind, html } : null;
+  const box = $('#wfStatus');
+  if (box) {
+    box.className = 'status-box ' + (html ? kind : 'hide');
+    box.innerHTML = html || '';
+  }
+}
+
+function setWifiBusy(busy) {
+  const btn = $('#wfSubmitBtn');
+  if (btn) btn.disabled = !!busy;
+}
+
+async function refreshConfigQuiet() {
+  try {
+    const cfg = await api('/api/config');
+    state.mode = cfg.mode;
+    state.authorized = !!cfg.authorized;
+    state.sd = cfg.sd || { mounted: false, fat32: false };
+    state.nvs = cfg.nvs || { used: 0, total: 378 };
+    state.sections = cfg.sections || {};
+    updateHeader();
+    renderTabs();
+  } catch {}
+}
+
+function pollWifiStatus(targetSsid, isSoftAp) {
+  if (wfPollTimer) {
+    clearInterval(wfPollTimer);
+    wfPollTimer = null;
+  }
+  let polls = 0;
+  let netErrs = 0;
+  const maxPolls = 55;
+
+  wfPollTimer = setInterval(async () => {
+    polls++;
+    try {
+      const r = await api('/api/wifi/status');
+      netErrs = 0;
+      const shownSsid = r.ssid || targetSsid;
+
+      if (r.wifi_state === 'connected') {
+        clearInterval(wfPollTimer);
+        wfPollTimer = null;
+        setWifiBusy(false);
+        const passEl = $('#wfPass');
+        if (passEl) passEl.value = '';
+
+        const ipText = r.ip || 'assigned';
+        let extra = `<div class="muted" style="margin-top:6px">StackChan is showing <strong>WI-FI CONNECTED!</strong> Tap <strong>Continue</strong> on StackChan when ready.</div>`;
+        if (isSoftAp) {
+          extra += `<div class="muted" style="margin-top:4px">Reconnect your phone to &quot;${esc(shownSsid)}&quot; to use LAN setup again later.</div>`;
+        }
+        if (r.portal_url) {
+          extra += `<div class="actions"><a class="btn blue" href="${esc(r.portal_url)}" style="text-decoration:none">Open LAN Portal (${esc(ipText)})</a></div>`;
+        }
+        setWifiStatus('ok', `<strong>Connected to &quot;${esc(shownSsid)}&quot;!</strong><br>IP Address: <code>${esc(ipText)}</code>${extra}`);
+        toast(`Connected to "${shownSsid}" (${ipText})!`, 'ok');
+        if (!isSoftAp) {
+          setTimeout(refreshConfigQuiet, 400);
+        }
+        return;
+      }
+
+      if (r.wifi_state === 'failed') {
+        clearInterval(wfPollTimer);
+        wfPollTimer = null;
+        setWifiBusy(false);
+        const msg = r.error || 'Could not connect. Check password and ensure 2.4 GHz Wi-Fi.';
+        setWifiStatus('err', `<strong>Could not connect to &quot;${esc(shownSsid)}&quot;:</strong> ${esc(msg)}`);
+        toast(msg, 'err');
+        return;
+      }
+
+      if (r.wifi_state === 'connecting') {
+        const elapsed = Math.max(1, Math.round(polls * 0.75));
+        setWifiStatus('warn', `Connecting StackChan to <strong>&quot;${esc(shownSsid)}&quot;</strong>... (${elapsed}s) Keep this page open.`);
+      } else if (polls >= maxPolls) {
+        clearInterval(wfPollTimer);
+        wfPollTimer = null;
+        setWifiBusy(false);
+        setWifiStatus('warn', `Connection check timed out. Check <strong>StackChan's screen</strong> for connection status.`);
+      }
+    } catch {
+      netErrs++;
+      if (netErrs >= 3) {
+        clearInterval(wfPollTimer);
+        wfPollTimer = null;
+        setWifiBusy(false);
+        if (isSoftAp) {
+          setWifiStatus('warn', `<strong>Wi-Fi credentials sent!</strong> Hotspot connection ended while StackChan switched to &quot;${esc(targetSsid)}&quot;. Reconnect your phone to &quot;${esc(targetSsid)}&quot; and check <strong>StackChan's screen</strong> for <strong>WI-FI CONNECTED!</strong> &amp; IP.`);
+        } else {
+          setWifiStatus('warn', `<strong>Switch sent!</strong> Browser connection closed while StackChan joined &quot;${esc(targetSsid)}&quot;. Check <strong>StackChan's screen</strong> for <strong>WI-FI CONNECTED!</strong> &amp; the new IP/QR.`);
+        }
+      }
+    }
+  }, 750);
+}
+
+async function scanWifi(manual = false) {
+  const btn = $('#btnScanWifi');
+  if (btn) btn.disabled = true;
+  try {
+    if (manual) toast('Scanning 2.4 GHz networks...', 'warn');
+    const r = await api('/api/wifi/scan' + (manual ? '?refresh=1' : ''));
+    const best = new Map();
+    for (const a of (r.aps || [])) {
+      if (!a.ssid) continue;
+      if (!best.has(a.ssid) || a.rssi > best.get(a.ssid).rssi) best.set(a.ssid, a);
+    }
+    const list = Array.from(best.values()).sort((a, b) => b.rssi - a.rssi).slice(0, 12);
+    const el = $('#scanResults');
+    if (el) {
+      el.innerHTML = list.map(a =>
+        `<button class="btn sec" style="margin:2px" data-ssid="${esc(a.ssid)}" onclick="pickSsid(this)">${esc(a.ssid)} (${a.rssi}dBm)</button>`
+      ).join('') || '<span class="muted">No 2.4 GHz networks found</span>';
+    }
+    if (manual) toast(`Scan complete (${list.length} network${list.length === 1 ? '' : 's'}).`, 'ok');
+  } catch (e) {
+    if (manual) toast(e.message, 'err');
+  } finally {
+    const b = $('#btnScanWifi');
+    if (b) b.disabled = false;
+  }
+}
+
+async function saveAndConnectSoftAp() {
+  try {
+    snapshotActiveTab();
+    const nets = (state.sections.wifi && state.sections.wifi.networks) || [];
+    const ssid = ($('#wfSsid')?.value || '').trim();
+    const pass = $('#wfPass')?.value || '';
+    if (!ssid && nets.length === 0) {
+      setWifiStatus('err', 'Enter a 2.4 GHz Wi-Fi name (SSID) above, or tap <strong>Use Offline</strong> on StackChan.');
+      return;
+    }
+
+    setWifiBusy(true);
+    if (Object.keys(pendingEdits).length > 0) {
+      setWifiStatus('warn', 'Saving settings...');
+      await api('/api/config', 'POST', { sections: pendingEdits });
+      pendingEdits = {};
+    }
+
+    if (ssid) {
+      setWifiStatus('warn', `Sending &quot;${esc(ssid)}&quot; to StackChan...`);
+      await api('/api/wifi/connect', 'POST', { ssid, password: pass });
+      toast(`Connecting to "${ssid}"...`, 'warn');
+      pollWifiStatus(ssid, true);
+    } else {
+      const target = nets[0].ssid;
+      setWifiStatus('warn', `Connecting to saved Wi-Fi <strong>&quot;${esc(target)}&quot;</strong>...`);
+      await api('/api/wifi/finish', 'POST', {});
+      toast(`Connecting to "${target}"...`, 'warn');
+      pollWifiStatus(target, true);
+    }
+  } catch (e) {
+    setWifiBusy(false);
+    setWifiStatus('err', esc(e.message));
+    toast(e.message, 'err');
+  }
+}
+
+async function switchLanWifi() {
+  const ssid = ($('#wfSsid')?.value || '').trim();
+  const pass = $('#wfPass')?.value || '';
+  if (!ssid) {
+    setWifiStatus('err', 'Enter or select an SSID first.');
+    return toast('Enter an SSID first.', 'err');
+  }
+  try {
+    setWifiBusy(true);
+    setWifiStatus('warn', `Switching StackChan to <strong>&quot;${esc(ssid)}&quot;</strong>...`);
+    await api('/api/wifi/switch', 'POST', { ssid, password: pass });
+    toast(`Switching to "${ssid}"...`, 'warn');
+    pollWifiStatus(ssid, false);
+  } catch (e) {
+    setWifiBusy(false);
+    setWifiStatus('err', esc(e.message));
+    toast(e.message, 'err');
+  }
+}
+
+async function switchToSoftAp() {
+  try {
+    await api('/api/wifi/softap', 'POST', {});
+    setWifiStatus('warn', 'Starting Setup Hotspot (SoftAP). Scan the new QR code shown on StackChan\'s screen.');
+    toast('Starting Setup Hotspot on StackChan...', 'warn');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function wifiDefault(ssid) { await saveSection('wifi', { default_ssid: ssid }); }
+async function wifiRemove(ssid) { await saveSection('wifi', { remove_ssid: ssid }); }
+
+async function addTv() {
+  const ip = $('#tvIp').value.trim(), name = $('#tvName').value.trim() || 'TV';
+  const mac = ($('#tvMac')?.value || '').trim().toUpperCase();
+  if (!ip) return toast('Enter TV IP', 'err');
+  const entry = { ip, name, paired: false };
+  if (mac) entry.mac = mac;
+  const list = [...((state.sections.tv && state.sections.tv.tv_list) || []), entry];
+  await saveSection('tv', { tv_list: list, active_idx: state.sections.tv?.active_idx ?? 0 });
+}
+async function removeTv(idx) {
+  const list = [...((state.sections.tv && state.sections.tv.tv_list) || [])];
+  list.splice(idx, 1);
+  await saveSection('tv', { tv_list: list, active_idx: 0 });
+}
+async function removeTvApp(idx) {
+  const list = [...((state.sections.tv && state.sections.tv.learned_apps) || [])];
+  list.splice(idx, 1);
+  await saveSection('tv', { learned_apps: list });
+}
+
+async function addStation() {
+  const name = $('#radName').value.trim(), url = $('#radUrl').value.trim();
+  if (!name || !url) return toast('Enter station name and URL', 'err');
+  const list = [...((state.sections.music && state.sections.music.stations) || []), { name, url }];
+  await saveSection('music', { stations: list });
+}
+async function removeStation(idx) {
+  const list = [...((state.sections.music && state.sections.music.stations) || [])];
+  list.splice(idx, 1);
+  await saveSection('music', { stations: list });
+}
+async function saveMusicPrefs() {
+  await saveSection('music', {
+    shuffle: $('#mShuf').checked,
+    lights: $('#mLights').checked,
+    move: $('#mMove').checked
+  });
+}
+
+async function saveAppsMask() {
+  let m = 0;
+  document.querySelectorAll('.appChk').forEach(c => { if (c.checked) m |= (1 << Number(c.dataset.bit)); });
+  await saveSection('apps', { visible_mask: m });
+}
+
+function downloadBackup() {
+  location.href = '/api/config/export';
+}
+async function uploadBackup(file) {
+  if (!file) return;
+  try {
+    const obj = JSON.parse(await file.text());
+    await api('/api/config/import', 'POST', obj);
+    toast('Backup imported!', 'ok');
+    await loadAll();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function sdOp(endpoint) {
+  try {
+    const r = await api(endpoint, 'POST', {});
+    toast('Success: ' + (r.source || r.path || 'OK'), 'ok');
+    await loadAll();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function rebootDevice() {
+  try {
+    await api('/api/reboot', 'POST', {});
+    toast('Rebooting StackChan...', 'warn');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function loadAll() {
+  try {
+    const cfg = await api('/api/config');
+    state.mode = cfg.mode;
+    state.authorized = !!cfg.authorized;
+    state.sd = cfg.sd || { mounted: false, fat32: false };
+    state.nvs = cfg.nvs || { used: 0, total: 378 };
+    state.sections = cfg.sections || {};
+    updateHeader();
+    renderTabs();
+    startAuthPolling();
+    if (activeTab === 'wifi' && state.mode === 'softap') {
+      scanWifi(false);
+    }
+  } catch (e) { toast('Load failed: ' + e.message, 'err'); }
+}
+
+loadAll();
+</script>
+</body>
+</html>

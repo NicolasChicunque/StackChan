@@ -50,6 +50,12 @@ enum class ImuMotionEvent {
     PickUp,
 };
 
+enum class SetupMode : uint8_t {
+    None = 0,
+    Provisioning = 1,
+    XiaozhiBind = 2,
+};
+
 /**
  * @brief
  *
@@ -227,7 +233,12 @@ public:
     bool isBleConnected();
     void startAppConfigServer();
     bool isAppConfiged();
+    void markAppConfigured();
     void resetAppConfiged();
+    bool isOfflineMode();
+    void setOfflineMode(bool offline);
+    std::string getRobotName();
+    bool setRobotName(std::string_view name);
 
     /* --------------------------------- HeadPet -------------------------------- */
     uitk::Signal<HeadPetGesture> onHeadPetGesture;
@@ -272,11 +283,16 @@ public:
     /* ------------------------------- Warm Reboot ------------------------------ */
     void requestWarmReboot(int appIndex);
     int getWarmRebootTarget();
+    void requestWarmRebootByName(std::string_view appName, SetupMode mode = SetupMode::None);
+    std::string getWarmRebootTargetName();
     void clearWarmRebootRequest();
+    void setPendingSetupMode(SetupMode mode);
+    SetupMode consumeSetupMode();
     [[noreturn]] void requestAppSetup();
     bool consumeAppSetupRequest();
 
     /* --------------------------------- Network -------------------------------- */
+    void ensureWifiInitialized();
     void startNetwork(std::function<void(std::string_view)> onLog);
     WifiStatus getWifiStatus();
     void startSntp();
@@ -312,6 +328,8 @@ public:
 
 private:
     bool _xiaozhi_start_requested = false;
+    bool _wifi_initialized        = false;
+    SetupMode _pending_setup_mode = SetupMode::None;
 
     void xiaozhi_board_init();
     void lvgl_init();

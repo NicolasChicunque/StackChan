@@ -8,7 +8,6 @@
 #include <smooth_lvgl.hpp>
 #include <uitk/short_namespace.hpp>
 #include <hal/hal.h>
-#include <hal/utils/network_diagnostics/network_diagnostics.h>
 #include <stackchan/avatar/skins/default/default.h>
 #include <cstdint>
 #include <functional>
@@ -36,22 +35,6 @@ public:
 
 protected:
     bool _is_done = false;
-};
-
-class NetworkTestWorker : public WorkerBase {
-public:
-    NetworkTestWorker();
-    ~NetworkTestWorker();
-    void update() override;
-
-private:
-    network_diagnostics::NetworkDiagnostics _diagnostics;
-    std::unique_ptr<uitk::lvgl_cpp::Container> _panel;
-    std::unique_ptr<uitk::lvgl_cpp::Label> _title, _wifi, _xiaozhi, _m5stack;
-    std::unique_ptr<uitk::lvgl_cpp::Button> _retry, _back;
-    std::string _last_wifi, _last_xiaozhi, _last_m5stack;
-    bool _retry_clicked = false;
-    bool _back_clicked  = false;
 };
 
 /**
@@ -87,82 +70,54 @@ private:
  * @brief
  *
  */
-class WifiSetupWorker : public WorkerBase {
+class WebSetupWorker : public WorkerBase {
 public:
-    WifiSetupWorker();
-    ~WifiSetupWorker();
+    explicit WebSetupWorker(bool forceSoftAp = false);
+    ~WebSetupWorker() override;
     void update() override;
 
 private:
-    enum class State {
-        None,
-        AppDownload,
-        WaitAppConnection,
-        AppConnected,
-        Done,
-    };
+    bool _force_softap             = false;
+    bool _started                  = false;
+    int _last_mode                 = -1;
+    bool _last_auth                = false;
+    bool _led_notified             = false;
+    uint32_t _last_pending_nonces  = 0;
+    std::string _last_wifi_state;
+    std::string _last_qr;
+    std::string _last_msg;
 
-    State _state      = State::AppDownload;
-    State _last_state = State::None;
+    std::unique_ptr<uitk::lvgl_cpp::Container> _panel;
+    std::unique_ptr<uitk::lvgl_cpp::Container> _qr_card;
+    std::unique_ptr<uitk::lvgl_cpp::Qrcode> _qr;
+    std::unique_ptr<uitk::lvgl_cpp::Label> _lbl_title;
+    std::unique_ptr<uitk::lvgl_cpp::Label> _lbl_info;
+    std::unique_ptr<uitk::lvgl_cpp::Button> _btn_primary;
+    std::unique_ptr<uitk::lvgl_cpp::Button> _btn_hotspot;
+    std::unique_ptr<uitk::lvgl_cpp::Button> _btn_secondary;
 
-    uint32_t _last_tick = 0;
-    bool _is_first_in   = false;
+    bool _primary_clicked   = false;
+    bool _hotspot_clicked   = false;
+    bool _secondary_clicked = false;
+    uint32_t _last_poll_ms  = 0;
 
-    AppConfigEvent _last_app_config_event = AppConfigEvent::None;
-    int _app_config_signal_id             = -1;
+    void rebuild_controls(int mode, bool auth, bool hasPendingNonce);
+};
 
-    struct StateAppDownloadData {
-        std::unique_ptr<uitk::lvgl_cpp::Container> panel;
-        std::unique_ptr<uitk::lvgl_cpp::Label> title;
-        std::unique_ptr<uitk::lvgl_cpp::Qrcode> qrcode_ios;
-        std::unique_ptr<uitk::lvgl_cpp::Qrcode> qrcode_android;
-        std::unique_ptr<uitk::lvgl_cpp::Label> label_ios;
-        std::unique_ptr<uitk::lvgl_cpp::Label> label_android;
-        std::unique_ptr<uitk::lvgl_cpp::Button> btn_next;
-        std::unique_ptr<uitk::lvgl_cpp::Button> btn_quit;
-        std::unique_ptr<uitk::lvgl_cpp::Label> info;
-        bool next_clicked = false;
-        bool quit_clicked = false;
+class SdImportWorker : public WorkerBase {
+public:
+    SdImportWorker();
+    ~SdImportWorker() override = default;
+    void update() override;
 
-        void reset()
-        {
-            panel.reset();
-            title.reset();
-            qrcode_ios.reset();
-            qrcode_android.reset();
-            label_ios.reset();
-            label_android.reset();
-            btn_next.reset();
-            btn_quit.reset();
-            info.reset();
-            next_clicked = false;
-            quit_clicked = false;
-        }
-    };
-    StateAppDownloadData _state_app_download_data;
-
-    struct StateWaitAppConnectionData {
-        std::unique_ptr<uitk::lvgl_cpp::Container> panel;
-        std::unique_ptr<uitk::lvgl_cpp::Button> btn_id;
-        std::unique_ptr<uitk::lvgl_cpp::Label> info;
-
-        void reset()
-        {
-            panel.reset();
-            btn_id.reset();
-            info.reset();
-        }
-    };
-    StateWaitAppConnectionData _state_wait_app_connection_data;
-
-    struct StateDoneData {
-        int reboot_count = 0;
-    };
-    StateDoneData _state_done_data;
-
-    void update_state();
-    void cleanup_ui();
-    void switch_state(State newState);
+private:
+    std::unique_ptr<uitk::lvgl_cpp::Container> _panel;
+    std::unique_ptr<uitk::lvgl_cpp::Label> _lbl_title;
+    std::unique_ptr<uitk::lvgl_cpp::Label> _lbl_status;
+    std::unique_ptr<uitk::lvgl_cpp::Button> _btn_import;
+    std::unique_ptr<uitk::lvgl_cpp::Button> _btn_back;
+    bool _import_clicked = false;
+    bool _back_clicked   = false;
 };
 
 /**
@@ -248,7 +203,7 @@ public:
 private:
     std::unique_ptr<PageStartup> _page_startup;
     std::unique_ptr<ServoTestWorker> _worker_servo_test;
-    std::unique_ptr<WifiSetupWorker> _worker_wifi;
+    std::unique_ptr<WebSetupWorker> _worker_wifi;
 };
 
 /**

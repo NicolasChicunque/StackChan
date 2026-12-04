@@ -6,6 +6,7 @@
 #include "workers.h"
 #include <hal/hal.h>
 #include <mooncake_log.h>
+#include <wifi_manager.h>
 #include <apps/common/loading_page/loading_page.h>
 
 using namespace uitk::lvgl_cpp;
@@ -83,31 +84,17 @@ AccountWorker::PageAccount::PageAccount(std::string_view username, std::string_v
 
 AccountWorker::AccountWorker()
 {
-    // Update account info
-    {
+    auto info = GetHAL().getUserAccountInfo();
+    if (WifiManager::GetInstance().IsConnected() && !info.username.empty() && info.username != "Not bound") {
         auto loading_page = std::make_unique<view::LoadingPage>(0xF6F6F6, 0x26206A);
         GetHAL().lvglUnlock();
-
-        // Start network
-        GetHAL().startNetwork([&](std::string_view msg) {
+        GetHAL().updateAccountInfo([&](std::string_view msg) {
             LvglLockGuard lock;
             loading_page->setMessage(msg);
         });
-
-        // Update info
-        bool result = GetHAL().updateAccountInfo([&](std::string_view msg) {
-            LvglLockGuard lock;
-            loading_page->setMessage(msg);
-        });
-
-        if (!result) {
-            GetHAL().delay(5000);
-        }
-
         GetHAL().lvglLock();
+        info = GetHAL().getUserAccountInfo();
     }
-
-    auto info     = GetHAL().getUserAccountInfo();
     _page_account = std::make_unique<PageAccount>(info.username, info.deviceName);
 }
 

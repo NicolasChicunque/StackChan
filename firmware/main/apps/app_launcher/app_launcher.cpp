@@ -11,7 +11,9 @@
 #include <hal/hal_toggles.h>
 #include <mooncake.h>
 #include <mooncake_log.h>
+#include <ssid_manager.h>
 #include <stackchan/stackchan.h>
+#include <wifi_manager.h>
 #include <cstdint>
 
 using namespace mooncake;
@@ -34,13 +36,14 @@ void AppLauncher::onLauncherOpen()
 
     LvglLockGuard lock;
 
-    if (!_startup_checked && GetHAL().consumeAppSetupRequest()) {
-        mclog::tagInfo(getAppInfo().name, "resume App setup after network/binding failure");
-        _startup_worker = std::make_unique<setup_workers::WifiSetupWorker>();
-    } else if (!_startup_checked && !GetHAL().isAppConfiged()) {
-        mclog::tagInfo(getAppInfo().name, "app not configured, start startup worker");
-        _startup_worker = std::make_unique<setup_workers::StartupWorker>();
+    const SetupMode pending_setup = !_startup_checked ? GetHAL().consumeSetupMode() : SetupMode::None;
+    const bool has_saved_wifi     = !SsidManager::GetInstance().GetSsidList().empty();
+    if (pending_setup == SetupMode::Provisioning ||
+        (!_startup_checked && !GetHAL().isOfflineMode() && (!GetHAL().isAppConfiged() || !has_saved_wifi))) {
+        mclog::tagInfo(getAppInfo().name, "no Wi-Fi configured -> open autonomous Web Setup QR");
+        _startup_worker = std::make_unique<setup_workers::WebSetupWorker>(true);
     } else {
+        _startup_checked = true;
         create_launcher_view();
     }
 }
@@ -99,16 +102,32 @@ void AppLauncher::create_launcher_view()
     if (!hal_toggles::load_states(states)) {
         mclog::tagWarn(getAppInfo().name, "Unable to load menu preferences; showing all apps");
     }
-    auto app_props       = getAppProps();
-    int restore_app_id   = -1;
-    const int warm_index = GetHAL().getWarmRebootTarget();
-    if (warm_index >= 0) {
-        // Existing callers store an index in the unfiltered app list.
+    auto app_props            = getAppProps();
+    int restore_app_id        = -1;
+    const std::string target  = GetHAL().getWarmRebootTargetName();
+    const int warm_index      = GetHAL().getWarmRebootTarget();
+    if (!target.empty()) {
+        for (const auto& props : app_props) {
+            if (props.info.name == target) {
+                restore_app_id = props.appID;
+                break;
+            }
+        }
+        GetHAL().clearWarmRebootRequest();
+    } else if (warm_index >= 0) {
         if (!app_props.empty()) {
             const auto index = uitk::clamp(warm_index, 0, static_cast<int>(app_props.size()) - 1);
             restore_app_id   = app_props[index].appID;
         }
         GetHAL().clearWarmRebootRequest();
+    }
+
+    // Asynchronously reconnect Wi-Fi in background on configured non-offline boots.
+    if (!GetHAL().isOfflineMode() && !SsidManager::GetInstance().GetSsidList().empty()) {
+        GetHAL().ensureWifiInitialized();
+        if (!WifiManager::GetInstance().IsConnected()) {
+            WifiManager::GetInstance().StartStation();
+        }
     }
     std::vector<mooncake::AppProps_t> filtered_props;
     for (const auto& props : app_props) {

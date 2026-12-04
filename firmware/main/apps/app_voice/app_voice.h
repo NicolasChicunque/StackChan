@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "antigravity_bridge.h"
 #include "voice_skill.h"
 #include "voice_wake_engine.h"
 
@@ -59,6 +60,7 @@ private:
         TimeoutNoApp,
         TimeoutResumeApp,
         UrgentAudio,
+        BridgeEvent,
         Aborted,
     };
 
@@ -86,8 +88,7 @@ private:
     };
 
     /* ---------------------------- Config ---------------------------------- */
-    bool load_gemini_config();
-    void load_voice_config(bool reload_sd);
+    bool load_voice_config();
     void save_voice_config();
 
     /* -------------------------- Skills & Input ---------------------------- */
@@ -109,8 +110,13 @@ private:
     /* -------------------------- State Machine ----------------------------- */
     bool ensure_live_connected();
     void disconnect_live();
-    bool send_setup_message();
+    bool send_setup_message(bool include_search);
     bool send_pcm16k_chunk(const int16_t* pcm, size_t samples);
+    bool send_image_jpeg(const uint8_t* jpeg, size_t len);
+    bool send_text_turn(const std::string& text);
+    bool capture_and_send_camera_frame(std::string& out_err);
+    void start_antigravity_http();
+    void play_bridge_wav_turn();
     void handle_server_json(const char* data, size_t len);
     void handle_model_turn(const cJSON* model_turn);
     void handle_tool_call(const cJSON* tool_call);
@@ -141,13 +147,25 @@ private:
     std::string _api_key;
     std::string _model_name  = "gemini-3.8-live";
     std::string _voice_name  = "Charon";
+    int _pitch_pct           = 100;
     std::string _wake_phrase = "Hi StackChan";
     int _sensitivity_pct     = 75;
     int _listen_timeout_s    = 120;  // 30 / 60 / 120 / 300 s
+    int _mic_sens            = 75;
+    std::atomic<bool> _speak_move{true};
     std::atomic<bool> _dance_enabled{true};
+    std::atomic<bool> _google_search{true};
+    std::atomic<bool> _user_led_override{false};
+    std::atomic<uint8_t> _user_led_r{0};
+    std::atomic<uint8_t> _user_led_g{0};
+    std::atomic<uint8_t> _user_led_b{0};
     bool _in_settings        = false;
+    bool _speak_moving       = false;
+    int _speak_move_step     = 0;
+    uint32_t _speak_move_next = 0;
 
     std::vector<std::unique_ptr<IVoiceSkill>> _skills;
+    AntigravityBridge _bridge;
     VoiceWakeEngine _wake_engine;
     std::unique_ptr<WebSocket> _ws;
 
@@ -167,6 +185,7 @@ private:
     std::atomic<bool> _setup_complete{false};
     std::atomic<bool> _server_turn_done{false};
     std::atomic<bool> _accepting_reply{false};
+    std::atomic<bool> _tts_resampler_busy{false};
     std::atomic<bool> _tool_reply_pending{false};
     std::atomic<bool> _touch_trigger{false};
     std::atomic<bool> _barge_in{false};
@@ -214,6 +233,14 @@ private:
     lv_obj_t* _face_eye_l      = nullptr;
     lv_obj_t* _face_eye_r      = nullptr;
     lv_obj_t* _face_mouth      = nullptr;
+    lv_obj_t* _dual_wrap       = nullptr;
+    lv_obj_t* _dual_card[2]    = {nullptr, nullptr};
+    lv_obj_t* _dual_dot[2]     = {nullptr, nullptr};
+    lv_obj_t* _dual_lbl[2]     = {nullptr, nullptr};
+    lv_obj_t* _dual_img[2]     = {nullptr, nullptr};
+    lv_obj_t* _dual_face[2]    = {nullptr, nullptr};
+    lv_obj_t* _dual_mouth[2]   = {nullptr, nullptr};
+    bool _dual_happy[2]        = {false, false};
     lv_obj_t* _halo_bar        = nullptr;
     lv_obj_t* _ctx_pill        = nullptr;
     lv_obj_t* _lbl_ctx         = nullptr;

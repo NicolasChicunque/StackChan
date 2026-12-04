@@ -1,7 +1,6 @@
 #pragma once
 #include <board.h>
-#include <driver/sdspi_host.h>
-#include <esp_vfs_fat.h>
+#include <hal/storage/sd_storage_service.h>
 #include <lvgl.h>
 #include <sdmmc_cmd.h>
 #include <cstdio>
@@ -69,43 +68,29 @@ inline bool mount_sd_temp(sdmmc_card_t*& out_card, bool& out_mounted_by_us)
 {
     out_card          = nullptr;
     out_mounted_by_us = false;
-    struct stat st    = {};
-    if (stat("/sd", &st) == 0) {
-        return true;
-    }
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot         = SPI3_HOST;
-    host.max_freq_khz = 12000;
-
-    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_config.gpio_cs               = GPIO_NUM_4;
-    slot_config.host_id               = static_cast<spi_host_device_t>(host.slot);
-
-    esp_vfs_fat_sdmmc_mount_config_t mount_config = {};
-    mount_config.format_if_mount_failed           = false;
-    mount_config.max_files                        = 3;
-    mount_config.allocation_unit_size             = 16 * 1024;
-
-    if (esp_vfs_fat_sdspi_mount("/sd", &host, &slot_config, &mount_config, &out_card) == ESP_OK) {
+    auto lease        = new hal::storage::SdStorageService::ScopedMount(
+        hal::storage::SdStorageService::instance().acquireMount(12000, 2000));
+    if (lease->ok()) {
+        out_card          = reinterpret_cast<sdmmc_card_t*>(lease);
         out_mounted_by_us = true;
         return true;
     }
+    delete lease;
     return false;
 }
 
 inline void unmount_sd_temp(sdmmc_card_t* card, bool mounted_by_us)
 {
     if (mounted_by_us && card) {
-        esp_vfs_fat_sdcard_unmount("/sd", card);
+        delete reinterpret_cast<hal::storage::SdStorageService::ScopedMount*>(card);
     }
 }
 
 inline bool read_sd_config_lines(const char* filename, std::vector<std::string>& out_lines, size_t max_lines = 32)
 {
     out_lines.clear();
-    sdmmc_card_t* card = nullptr;
-    bool mounted_by_us = false;
-    if (!mount_sd_temp(card, mounted_by_us)) {
+    auto lease = hal::storage::SdStorageService::instance().acquireMount(12000, 2000);
+    if (!lease.ok()) {
         return false;
     }
 
@@ -127,7 +112,6 @@ inline bool read_sd_config_lines(const char* filename, std::vector<std::string>&
         }
         std::fclose(f);
     }
-    unmount_sd_temp(card, mounted_by_us);
     return found;
 }
 

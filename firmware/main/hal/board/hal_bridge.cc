@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "hal_bridge.h"
+#include "../config/config_registry.h"
 #include "stackchan_display.h"
 #include <esp_log.h>
 #include <esp_err.h>
@@ -149,6 +150,11 @@ void app_play_sound(const std::string_view& sound)
 {
     auto& app = Application::GetInstance();
     app.PlaySound(sound);
+}
+
+std::string get_wifi_ssid_prefix()
+{
+    return hal::config::sanitizeApPrefix(hal::config::ConfigRegistry::instance().loadDeviceConfig().robotName);
 }
 
 }  // namespace hal_bridge

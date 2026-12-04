@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: MIT
  */
 #include "hal.h"
+#include "board/hal_bridge.h"
+#include "config/config_registry.h"
 #include <stackchan/stackchan.h>
 #include <mooncake.h>
 #include <mooncake_log.h>
 #include <wifi_manager.h>
+#include <ssid_manager.h>
 #include <board.h>
+#include <esp_mac.h>
 #include <mutex>
 #include <queue>
 #include <vector>
@@ -43,13 +47,56 @@ void Hal::startSntp()
     }
 }
 
+void Hal::ensureWifiInitialized()
+{
+    auto& wifi = WifiManager::GetInstance();
+    if (_wifi_initialized && wifi.IsInitialized()) {
+        return;
+    }
+
+    WifiManagerConfig cfg;
+    cfg.ssid_prefix = hal::config::sanitizeApPrefix(getRobotName());
+    cfg.language    = "en-US";
+
+    uint8_t mac[6]{};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        char host[36];
+        snprintf(host, sizeof(host), "%s-%02X%02X", cfg.ssid_prefix.c_str(), mac[4], mac[5]);
+        cfg.station_hostname = host;
+    }
+
+    wifi.Initialize(cfg);
+    _wifi_initialized = true;
+}
+
 void Hal::startNetwork(std::function<void(std::string_view)> onLog)
 {
-    // A network diagnostic may already have connected saved Wi-Fi. Starting
-    // the active station again emits no new Connected event, so reuse it.
+    if (isOfflineMode() && SsidManager::GetInstance().GetSsidList().empty()) {
+        mclog::tagInfo(_tag, "offline mode enabled with no saved Wi-Fi");
+        if (onLog) {
+            onLog("Offline mode. Open SETUP > Web Setup to add Wi-Fi.");
+        }
+        return;
+    }
+
+    ensureWifiInitialized();
+
+    // A network diagnostic or background startup may already have connected saved Wi-Fi.
     if (WifiManager::GetInstance().IsConnected()) {
         mclog::tagInfo(_tag, "network already connected");
         startSntp();
+        return;
+    }
+
+    if (SsidManager::GetInstance().GetSsidList().empty()) {
+        mclog::tagWarn(_tag, "no saved Wi-Fi credentials");
+        if (hal_bridge::is_xiaozhi_mode()) {
+            requestWarmRebootByName("SETUP", SetupMode::Provisioning);
+        }
+        setPendingSetupMode(SetupMode::Provisioning);
+        if (onLog) {
+            onLog("No Wi-Fi saved. Open SETUP > Web Setup.");
+        }
         return;
     }
 
@@ -89,17 +136,11 @@ void Hal::startNetwork(std::function<void(std::string_view)> onLog)
                     setup_required = true;
                     break;
                 case NetworkEvent::WifiConfigModeExit:
-                    // WiFi config mode exit is handled by WifiBoard internally
                     break;
-                // Cellular modem specific events
                 case NetworkEvent::ModemDetecting:
-                    break;
                 case NetworkEvent::ModemErrorNoSim:
-                    break;
                 case NetworkEvent::ModemErrorRegDenied:
-                    break;
                 case NetworkEvent::ModemErrorInitFailed:
-                    break;
                 case NetworkEvent::ModemErrorTimeout:
                     break;
             }
@@ -108,14 +149,19 @@ void Hal::startNetwork(std::function<void(std::string_view)> onLog)
     board.StartNetwork();
 
     while (!network_connected && !WifiManager::GetInstance().IsConnected()) {
-        // WifiBoard normally handles a 60s timeout. Keep this caller bounded
-        // even if station startup or the board timer fails to emit an event.
         if (setup_required || uint32_t(millis() - started_at) >= 65000) {
             board.SetNetworkEventCallback(nullptr);
-            if (onLog) {
-                onLog("WiFi unavailable. Open StackChan World to set up WiFi.");
+            if (hal_bridge::is_xiaozhi_mode()) {
+                if (onLog) {
+                    onLog("WiFi unavailable. Opening Web Setup...");
+                }
+                requestWarmRebootByName("SETUP", SetupMode::Provisioning);
             }
-            requestAppSetup();
+            setPendingSetupMode(SetupMode::Provisioning);
+            if (onLog) {
+                onLog("WiFi unavailable. Open SETUP > Web Setup.");
+            }
+            return;
         }
         GetHAL().delay(50);
     }

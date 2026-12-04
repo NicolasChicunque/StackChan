@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <lvgl.h>
 #include <driver/i2c_master.h>
+#include <string>
 #include <string_view>
 
 namespace hal_bridge {
@@ -63,5 +64,6 @@ void board_set_speaker_volume(uint8_t volume, bool permanent = false);
 uint8_t board_get_speaker_volume();
 
 void app_play_sound(const std::string_view& sound);
+std::string get_wifi_ssid_prefix();
 
 }  // namespace hal_bridge

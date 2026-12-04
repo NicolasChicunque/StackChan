@@ -5,17 +5,14 @@
  */
 #include "assets.h"
 #include <assets.h>
+#include <hal/storage/sd_storage_service.h>
 #include <mooncake_log.h>
-#include <driver/sdspi_host.h>
 #include <esp_heap_caps.h>
-#include <esp_vfs_fat.h>
-#include <sdmmc_cmd.h>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
-#include <sys/stat.h>
 
 static const std::string_view _tag = "Assets";
 
@@ -34,7 +31,6 @@ bool s_sd_full_scanned = false;
 std::map<std::string, CachedSdAsset> s_sd_cache;
 std::map<std::string, CachedSdAsset> s_sd_full_cache;
 
-static constexpr const char* kSdMountPoint     = "/sd";
 static constexpr const char* kSdAvatarDir      = "/sd/avatars";
 static constexpr const char* kSdFullAvatarDir  = "/sd/avatars_full";
 static constexpr const char* kAvatarFilenames[] = {
@@ -54,28 +50,9 @@ void scan_sd_avatar_dir_locked(const char* dir_path, bool& scanned_flag, std::ma
     if (scanned_flag) return;
     scanned_flag = true;
 
-    bool already_mounted = false;
-    sdmmc_card_t* card   = nullptr;
-    struct stat st       = {};
-    if (stat(kSdMountPoint, &st) == 0) {
-        already_mounted = true;
-    } else {
-        sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-        host.slot         = SPI3_HOST;
-        host.max_freq_khz = 12000;
-
-        sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
-        slot_config.gpio_cs               = GPIO_NUM_4;
-        slot_config.host_id               = static_cast<spi_host_device_t>(host.slot);
-
-        esp_vfs_fat_sdmmc_mount_config_t mount_config = {};
-        mount_config.format_if_mount_failed           = false;
-        mount_config.max_files                        = 3;
-        mount_config.allocation_unit_size             = 16 * 1024;
-
-        if (esp_vfs_fat_sdspi_mount(kSdMountPoint, &host, &slot_config, &mount_config, &card) != ESP_OK) {
-            return;
-        }
+    auto sd_lease = hal::storage::SdStorageService::instance().acquireMount(12000, 1500);
+    if (!sd_lease.ok()) {
+        return;
     }
 
     int loaded = 0;
@@ -102,10 +79,6 @@ void scan_sd_avatar_dir_locked(const char* dir_path, bool& scanned_flag, std::ma
 
     if (loaded > 0) {
         mclog::tagInfo(_tag, "loaded {} custom avatar sprite(s) from {}", loaded, dir_path);
-    }
-
-    if (!already_mounted && card) {
-        esp_vfs_fat_sdcard_unmount(kSdMountPoint, card);
     }
 }
 

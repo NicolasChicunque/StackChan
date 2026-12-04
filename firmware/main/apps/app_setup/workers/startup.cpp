@@ -28,8 +28,8 @@ StartupWorker::PageStartup::PageStartup()
     _btn_skip->align(LV_ALIGN_CENTER, -72, 67);
     _btn_skip->setSize(112, 48);
     _btn_skip->setBgColor(lv_color_hex(0xD4D9E0));
-    _btn_skip->label().setText("Skip");
-    _btn_skip->label().setTextFont(&lv_font_montserrat_20);
+    _btn_skip->label().setText("Use Offline");
+    _btn_skip->label().setTextFont(&lv_font_montserrat_16);
     _btn_skip->label().setTextColor(lv_color_hex(0x525064));
     _btn_skip->onClick().connect([this]() { _is_skip_clicked = true; });
 
@@ -63,7 +63,9 @@ void StartupWorker::update()
     // Startup page
     if (_page_startup) {
         if (_page_startup->isSkipClicked()) {
-            mclog::tagInfo(_tag, "startup skipped");
+            mclog::tagInfo(_tag, "startup skipped -> offline mode");
+            GetHAL().setOfflineMode(true);
+            GetHAL().markAppConfigured();
             _is_done = true;
         } else if (_page_startup->isStartClicked()) {
             _page_startup.reset();
@@ -76,17 +78,16 @@ void StartupWorker::update()
         _worker_servo_test->update();
         if (_worker_servo_test->isDone()) {
             _worker_servo_test.reset();
-            mclog::tagInfo(_tag, "start wifi setup");
-            _worker_wifi = std::make_unique<WifiSetupWorker>();
+            mclog::tagInfo(_tag, "start autonomous WebSetup provisioning");
+            _worker_wifi = std::make_unique<WebSetupWorker>(true);
         }
     }
-    // App setup
+    // WebSetup provisioning
     else if (_worker_wifi) {
         _worker_wifi->update();
         if (_worker_wifi->isDone()) {
             _worker_wifi.reset();
-            mclog::tagInfo(_tag, "startup back");
-            _page_startup = std::make_unique<PageStartup>();
+            _is_done = true;
         }
     }
 }

@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: MIT
  */
 #include "hal.h"
+#include "config/config_registry.h"
+#include "config/safe_nvs.h"
+#include "storage/sd_storage_service.h"
+#include <apps/common/status_bar/status_bar.h>
+#include <stackchan/avatar/skins/default/default.h>
 #include <memory>
 #include <mooncake_log.h>
 #include <nvs_flash.h>
@@ -31,6 +36,42 @@ void Hal::init()
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+
+    // Initialize unified config registry, HAL live hooks, and one-time legacy Gemini->Voice migration.
+    {
+        auto& reg = hal::config::ConfigRegistry::instance();
+        reg.registerDefaultSections();
+        hal::config::DeviceApplyHooks hooks;
+        hooks.onBrightness = [this](uint8_t br) { setBackLightBrightness(br, true); };
+        hooks.onVolume     = [this](uint8_t vol) { setSpeakerVolume(vol, true); };
+        hooks.onTimezone   = [this](std::string_view tz) { setTimezone(tz); };
+        hooks.onAvatarStyle = [](uint8_t st) {
+            stackchan::avatar::setAvatarStyle(static_cast<stackchan::avatar::AvatarStyle>(st));
+        };
+        hooks.onStatusBarMode = [](uint8_t m) { view::set_status_bar_mode(static_cast<view::StatusBarMode>(m)); };
+        hooks.onCheckSdFat32  = []() {
+            bool mounted = false, fat32 = false;
+            return hal::storage::SdStorageService::instance().probeStatus(mounted, fat32, 1200) ==
+                       hal::storage::MountResult::Ok &&
+                   fat32;
+        };
+        hooks.onReadExtPromptSd = [](std::string& outPrompt, size_t maxBytes) {
+            return hal::storage::SdStorageService::instance().readTextFile(
+                       "/sd/config/personality_ext.txt", outPrompt, maxBytes, 1500) ==
+                   hal::storage::MountResult::Ok;
+        };
+        hooks.onWriteExtPromptSd = [](const std::string& prompt, std::string& outErr) {
+            const auto mr = hal::storage::SdStorageService::instance().writeTextFileAtomic(
+                "/sd/config/personality_ext.txt", prompt, 2000);
+            if (mr != hal::storage::MountResult::Ok) {
+                outErr = std::string(hal::storage::mountResultCode(mr)) + ": " + hal::storage::mountResultMessage(mr);
+                return false;
+            }
+            return true;
+        };
+        reg.setDeviceHooks(std::move(hooks));
+        reg.migrateLegacyGeminiToVoice();
+    }
 
     xiaozhi_board_init();
     xiaozhi_mcp_init();
@@ -166,7 +207,7 @@ static void _stackchan_update_task(void* param)
         if (!is_setup_done) {
             // Setup when xiaozhi ready
             GetHAL().startSntp();
-            view::create_home_indicator([]() { GetHAL().requestWarmReboot(0); }, 0x81DBBD, 0x134233);
+            view::create_home_indicator([]() { GetHAL().requestWarmRebootByName("LAUNCHER"); }, 0x81DBBD, 0x134233);
             view::create_status_bar(0x81DBBD, 0x134233);
             is_setup_done = true;
         }
@@ -236,6 +277,7 @@ bool Hal::isBatteryCharging()
 void Hal::factoryReset()
 {
     mclog::tagInfo(_tag, "start factory reset");
+    nvs_flash_deinit();
     ESP_ERROR_CHECK(nvs_flash_erase());
     reboot();
 }
@@ -317,37 +359,21 @@ void Hal::lvgl_init()
 }
 
 /* -------------------------------------------------------------------------- */
-/*                                 Warm Reboot                                */
+/*                             Robot Identity                                 */
 /* -------------------------------------------------------------------------- */
-#include <settings.h>
-#include <string_view>
 
-static std::string_view _warm_boot_nvs_ns  = "warm_boot";
-static std::string_view _warm_boot_nvs_key = "app_index";
-
-void Hal::requestWarmReboot(int appIndex)
+std::string Hal::getRobotName()
 {
-    mclog::tagInfo(_tag, "warm reboot request to app index: {}", appIndex);
-
-    {
-        Settings settings(_warm_boot_nvs_ns.data(), true);
-        settings.SetInt(_warm_boot_nvs_key.data(), appIndex);
-    }
-
-    delay(100);
-    esp_restart();
+    return hal::config::ConfigRegistry::instance().loadDeviceConfig().robotName;
 }
 
-int Hal::getWarmRebootTarget()
+bool Hal::setRobotName(std::string_view name)
 {
-    Settings settings(_warm_boot_nvs_ns.data(), false);
-    return settings.GetInt(_warm_boot_nvs_key.data(), -1);
-}
-
-void Hal::clearWarmRebootRequest()
-{
-    mclog::tagInfo(_tag, "clear warm reboot request");
-
-    Settings settings(_warm_boot_nvs_ns.data(), true);
-    settings.SetInt(_warm_boot_nvs_key.data(), -1);
+    auto& reg          = hal::config::ConfigRegistry::instance();
+    auto cfg           = reg.loadDeviceConfig();
+    std::string clean  = hal::config::truncateUtf8Bytes(name, hal::config::kMaxRobotNameBytes);
+    if (clean.empty()) clean = "StackChan";
+    cfg.robotName = clean;
+    std::string err;
+    return reg.saveDeviceConfig(cfg, err);
 }
