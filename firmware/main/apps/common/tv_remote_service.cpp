@@ -11,9 +11,14 @@
 #include <esp_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <hal/config/config_registry.h>
+#include <hal/config/safe_nvs.h>
 #include <hal/hal.h>
+#include <lwip/etharp.h>
 #include <lwip/inet.h>
+#include <lwip/netif.h>
 #include <lwip/sockets.h>
+#include <lwip/tcpip.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
@@ -622,14 +627,21 @@ void TvRemoteService::save_tvs_nvs_locked()
     for (const auto& d : _tvs) {
         if (!serialized.empty()) serialized.push_back('\n');
         serialized += sanitize_field(d.ip) + "|" + sanitize_field(d.name) + "|" + (d.paired ? "1" : "0");
+        if (!d.mac.empty()) serialized += "|" + sanitize_field(d.mac);
     }
-    Settings s(NVS_NS, true);
-    s.SetString("tv_list", serialized);
-    s.SetInt("active_idx", _active_tv_idx);
-    // Keep legacy keys synced for backward compatibility
-    s.SetString("tv_ip", _tv_ip);
-    s.SetString("tv_name", _tv_name);
-    s.SetInt("paired", _paired ? 1 : 0);
+    const int active_idx    = _active_tv_idx;
+    const std::string ip    = _tv_ip;
+    const std::string name  = _tv_name;
+    const int paired_int    = _paired ? 1 : 0;
+    hal::config::SafeNvs::instance().runOnInternalSramWorker([&]() {
+        auto& nvs = hal::config::SafeNvs::instance();
+        nvs.writeStringSparse(NVS_NS, "tv_list", serialized);
+        nvs.setInt(NVS_NS, "active_idx", active_idx);
+        // Keep legacy keys synced for backward compatibility
+        nvs.writeStringSparse(NVS_NS, "tv_ip", ip);
+        nvs.writeStringSparse(NVS_NS, "tv_name", name);
+        nvs.setInt(NVS_NS, "paired", paired_int);
+    });
 }
 
 void TvRemoteService::load_tvs_nvs_locked()
@@ -639,12 +651,18 @@ void TvRemoteService::load_tvs_nvs_locked()
     std::string raw_list, legacy_ip, legacy_name;
     bool legacy_paired = false;
     {
-        Settings s(NVS_NS, false);
-        raw_list       = s.GetString("tv_list", "");
-        _active_tv_idx = s.GetInt("active_idx", 0);
-        legacy_ip      = community::trim(s.GetString("tv_ip", ""));
-        legacy_name    = community::trim(s.GetString("tv_name", ""));
-        legacy_paired  = (s.GetInt("paired", 0) != 0);
+        auto& nvs      = hal::config::SafeNvs::instance();
+        int32_t tmpIdx = 0;
+        int32_t tmpPrd = 0;
+        nvs.getString(NVS_NS, "tv_list", raw_list, "");
+        nvs.getInt(NVS_NS, "active_idx", tmpIdx, 0);
+        _active_tv_idx = tmpIdx;
+        nvs.getString(NVS_NS, "tv_ip", legacy_ip, "");
+        nvs.getString(NVS_NS, "tv_name", legacy_name, "");
+        nvs.getInt(NVS_NS, "paired", tmpPrd, 0);
+        legacy_ip      = community::trim(legacy_ip);
+        legacy_name    = community::trim(legacy_name);
+        legacy_paired  = (tmpPrd != 0);
     }
 
     // Parse multi-TV list (`ip|name|paired` per line)
@@ -663,8 +681,14 @@ void TvRemoteService::load_tvs_nvs_locked()
         TvDevice dev;
         dev.ip = community::trim(line.substr(0, p1));
         if (p2 != std::string::npos) {
-            dev.name   = community::trim(line.substr(p1 + 1, p2 - p1 - 1));
-            dev.paired = (community::trim(line.substr(p2 + 1)) == "1");
+            dev.name  = community::trim(line.substr(p1 + 1, p2 - p1 - 1));
+            size_t p3 = line.find('|', p2 + 1);
+            if (p3 != std::string::npos) {
+                dev.paired = (community::trim(line.substr(p2 + 1, p3 - p2 - 1)) == "1");
+                dev.mac    = community::trim(line.substr(p3 + 1));
+            } else {
+                dev.paired = (community::trim(line.substr(p2 + 1)) == "1");
+            }
         } else {
             dev.name = community::trim(line.substr(p1 + 1));
         }
@@ -677,28 +701,6 @@ void TvRemoteService::load_tvs_nvs_locked()
         _active_tv_idx = 0;
     }
 
-    // Optional `/sd/config/tv.txt` lines (`IP|Friendly Name` or `IP`) merge cleanly without clearing paired state
-    std::vector<std::string> sd_lines;
-    if (community::read_sd_config_lines("tv.txt", sd_lines, kMaxSavedTvs)) {
-        for (const auto& l : sd_lines) {
-            size_t bar       = l.find('|');
-            std::string ip   = community::trim(bar == std::string::npos ? l : l.substr(0, bar));
-            std::string name = (bar == std::string::npos) ? "" : community::trim(l.substr(bar + 1));
-            if (ip.empty()) continue;
-            bool found = false;
-            for (auto& d : _tvs) {
-                if (d.ip == ip) {
-                    if (!name.empty()) d.name = name;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found && _tvs.size() < kMaxSavedTvs) {
-                _tvs.push_back({ip, name.empty() ? ("TV " + std::to_string(_tvs.size() + 1)) : name, false});
-            }
-        }
-    }
-
     sync_active_fields_locked();
 }
 
@@ -708,10 +710,7 @@ void TvRemoteService::load_apps_nvs_and_sd_locked()
     _sd_apps.clear();
 
     std::string raw;
-    {
-        Settings s(NVS_NS, false);
-        raw = s.GetString("learned_apps", "");
-    }
+    hal::config::SafeNvs::instance().getString(NVS_NS, "learned_apps", raw, "");
     size_t pos = 0;
     while (pos < raw.size() && _learned_apps.size() < kMaxLearned) {
         size_t nl = raw.find('\n', pos);
@@ -735,34 +734,6 @@ void TvRemoteService::load_apps_nvs_and_sd_locked()
         if (la.label.empty()) la.label = derive_label_from_pkg(la.package);
         if (!la.package.empty()) _learned_apps.push_back(std::move(la));
     }
-
-    // Optional `/sd/config/tv_apps.txt` lines (`Display Name|URL_or_package_name`)
-    std::vector<std::string> sd_lines;
-    if (community::read_sd_config_lines("tv_apps.txt", sd_lines, 18)) {
-        for (const auto& l : sd_lines) {
-            size_t bar = l.find('|');
-            if (bar == std::string::npos) continue;
-            std::string label  = community::trim(l.substr(0, bar));
-            std::string target = community::trim(l.substr(bar + 1));
-            if (label.empty() || target.empty()) continue;
-
-            TvAppEntry e;
-            e.label     = label;
-            e.installed = true;
-            e.pinned    = true;
-            if (target.find("://") != std::string::npos) {
-                e.link = target;
-            } else if (target.find('.') != std::string::npos) {
-                e.package = target;
-                e.link    = link_for_pkg(target);
-            } else {
-                e.link = appLinkFromName(target);
-                if (e.link.empty()) e.link = "market://launch?id=" + target;
-            }
-            e.color = color_for_pkg_or_label(e.package, e.label);
-            _sd_apps.push_back(std::move(e));
-        }
-    }
 }
 
 void TvRemoteService::save_learned_apps_nvs_locked()
@@ -772,8 +743,9 @@ void TvRemoteService::save_learned_apps_nvs_locked()
         if (!serialized.empty()) serialized.push_back('\n');
         serialized += sanitize_field(la.package) + "|" + sanitize_field(la.label) + "|" + (la.pinned ? "1" : "0");
     }
-    Settings s(NVS_NS, true);
-    s.SetString("learned_apps", serialized);
+    hal::config::SafeNvs::instance().runOnInternalSramWorker([&]() {
+        hal::config::SafeNvs::instance().writeStringSparse(NVS_NS, "learned_apps", serialized);
+    });
     _apps_dirty_nvs.store(false);
 }
 
@@ -872,6 +844,17 @@ int TvRemoteService::addOrSelectTv(const std::string& ip, const std::string& nam
     _current_app.clear();
     save_tvs_nvs_locked();
     return _active_tv_idx;
+}
+
+bool TvRemoteService::renameActiveTv(const std::string& name)
+{
+    std::string clean = sanitize_field(name);
+    if (clean.empty()) return false;
+    std::lock_guard<std::mutex> lk(_mtx);
+    if (_active_tv_idx < 0 || static_cast<size_t>(_active_tv_idx) >= _tvs.size()) return false;
+    _tvs[_active_tv_idx].name = clean;
+    save_tvs_nvs_locked();
+    return true;
 }
 
 std::vector<TvRemoteService::TvDevice> TvRemoteService::getSavedTvs() const
@@ -1022,7 +1005,7 @@ std::vector<TvRemoteService::TvAppEntry> TvRemoteService::getAppCatalog() const
         if (!b.empty()) seen.push_back(to_lower_str(b));
     };
 
-    // 1. Custom apps from `/sd/config/tv_apps.txt` first
+    // 1. Manually imported or custom pinned apps (if present)
     for (const auto& e : _sd_apps) {
         if (is_seen(e.label) || (!e.package.empty() && is_seen(e.package))) continue;
         out.push_back(e);
@@ -1131,23 +1114,28 @@ bool TvRemoteService::load_identity_from_nvs_locked()
 {
     if (!_cert_der.empty() && !_key_der.empty()) return true;
 
-    nvs_handle_t h{};
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    bool ok = false;
+    std::vector<uint8_t> cbuf, kbuf;
+    hal::config::SafeNvs::instance().runOnInternalSramWorker([&]() {
+        nvs_handle_t h{};
+        if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
 
-    size_t clen = 0, klen = 0;
-    bool ok = (nvs_get_blob(h, "cert_der", nullptr, &clen) == ESP_OK && clen > 200 && clen < 4096 &&
-               nvs_get_blob(h, "key_der", nullptr, &klen) == ESP_OK && klen > 200 && klen < 4096);
-    if (ok) {
-        std::vector<uint8_t> cbuf(clen), kbuf(klen);
-        if (nvs_get_blob(h, "cert_der", cbuf.data(), &clen) == ESP_OK &&
-            nvs_get_blob(h, "key_der", kbuf.data(), &klen) == ESP_OK) {
-            _cert_der.swap(cbuf);
-            _key_der.swap(kbuf);
-        } else {
-            ok = false;
+        size_t clen = 0, klen = 0;
+        if (nvs_get_blob(h, "cert_der", nullptr, &clen) == ESP_OK && clen > 200 && clen < 4096 &&
+            nvs_get_blob(h, "key_der", nullptr, &klen) == ESP_OK && klen > 200 && klen < 4096) {
+            cbuf.resize(clen);
+            kbuf.resize(klen);
+            if (nvs_get_blob(h, "cert_der", cbuf.data(), &clen) == ESP_OK &&
+                nvs_get_blob(h, "key_der", kbuf.data(), &klen) == ESP_OK) {
+                ok = true;
+            }
         }
+        nvs_close(h);
+    });
+    if (ok) {
+        _cert_der.swap(cbuf);
+        _key_der.swap(kbuf);
     }
-    nvs_close(h);
     return ok;
 }
 
@@ -1260,13 +1248,15 @@ bool TvRemoteService::generate_and_save_identity(std::vector<uint8_t>& out_cert,
         return false;
     }
 
-    nvs_handle_t h{};
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "cert_der", cert_der.data(), cert_der.size());
-        nvs_set_blob(h, "key_der", key_der.data(), key_der.size());
-        nvs_commit(h);
-        nvs_close(h);
-    }
+    hal::config::SafeNvs::instance().runOnInternalSramWorker([&]() {
+        nvs_handle_t h{};
+        if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_blob(h, "cert_der", cert_der.data(), cert_der.size());
+            nvs_set_blob(h, "key_der", key_der.data(), key_der.size());
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    });
 
     out_cert.swap(cert_der);
     out_key.swap(key_der);
@@ -1918,7 +1908,50 @@ bool TvRemoteService::ensure_remote_connected(std::string& out_err)
     }
 
     _last_activity_ms.store(GetHAL().millis());
+    try_learn_active_mac_from_arp();
     return true;
+}
+
+void TvRemoteService::try_learn_active_mac_from_arp()
+{
+    std::string ip;
+    int idx = -1;
+    {
+        std::lock_guard<std::mutex> lk(_mtx);
+        if (_active_tv_idx < 0 || static_cast<size_t>(_active_tv_idx) >= _tvs.size()) return;
+        if (!_tvs[_active_tv_idx].mac.empty()) return;
+        ip  = _tvs[_active_tv_idx].ip;
+        idx = _active_tv_idx;
+    }
+    if (ip.empty()) return;
+
+    ip4_addr_t target_ip{};
+    if (!ip4addr_aton(ip.c_str(), &target_ip)) return;
+
+    uint8_t mac_bytes[6] = {};
+    bool found           = false;
+    LOCK_TCPIP_CORE();
+    for (struct netif* nf = netif_list; nf != nullptr && !found; nf = nf->next) {
+        struct eth_addr* eth_ret = nullptr;
+        const ip4_addr_t* ip_ret = nullptr;
+        if (etharp_find_addr(nf, &target_ip, &eth_ret, &ip_ret) >= 0 && eth_ret != nullptr) {
+            std::memcpy(mac_bytes, eth_ret->addr, 6);
+            found = true;
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+
+    if (!found) return;
+    char mac_buf[20];
+    std::snprintf(mac_buf, sizeof(mac_buf), "%02X:%02X:%02X:%02X:%02X:%02X", mac_bytes[0], mac_bytes[1], mac_bytes[2],
+                  mac_bytes[3], mac_bytes[4], mac_bytes[5]);
+
+    std::lock_guard<std::mutex> lk(_mtx);
+    if (idx >= 0 && static_cast<size_t>(idx) < _tvs.size() && _tvs[idx].ip == ip && _tvs[idx].mac.empty()) {
+        _tvs[idx].mac = mac_buf;
+        save_tvs_nvs_locked();
+        mclog::tagInfo(TAG, "Auto-learned TV MAC via ARP: {} -> {}", ip, mac_buf);
+    }
 }
 
 bool TvRemoteService::enqueue_tx_and_wait(std::vector<TxItem>&& items, std::string& out_err)
@@ -2193,19 +2226,122 @@ bool TvRemoteService::sendKey(int keycode, int count, std::string* out_err)
     return true;
 }
 
+bool TvRemoteService::sendWakeOnLan(std::string& out_msg)
+{
+    std::string mac_str, tv_ip, tv_name;
+    {
+        std::lock_guard<std::mutex> lk(_mtx);
+        if (_active_tv_idx < 0 || static_cast<size_t>(_active_tv_idx) >= _tvs.size()) {
+            out_msg = "No TV configured";
+            return false;
+        }
+        mac_str = _tvs[_active_tv_idx].mac;
+        tv_ip   = _tvs[_active_tv_idx].ip;
+        tv_name = _tvs[_active_tv_idx].name;
+    }
+
+    // Parse "AA:BB:CC:DD:EE:FF" or "AA-BB-CC-DD-EE-FF"
+    uint8_t mac[6] = {};
+    int parsed     = 0;
+    size_t i       = 0;
+    while (i < mac_str.size() && parsed < 6) {
+        while (i < mac_str.size() && (mac_str[i] == ':' || mac_str[i] == '-' || mac_str[i] == ' ')) ++i;
+        if (i + 1 >= mac_str.size()) break;
+        auto hex_val = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        int hi = hex_val(mac_str[i]);
+        int lo = hex_val(mac_str[i + 1]);
+        if (hi < 0 || lo < 0) break;
+        mac[parsed++] = static_cast<uint8_t>((hi << 4) | lo);
+        i += 2;
+    }
+    if (parsed != 6) {
+        out_msg = "TV MAC address not saved yet (connect once while TV is on to auto-learn, or add MAC in Web Setup)";
+        return false;
+    }
+
+    uint8_t pkt[102];
+    std::memset(pkt, 0xFF, 6);
+    for (int rep = 0; rep < 16; ++rep) {
+        std::memcpy(pkt + 6 + rep * 6, mac, 6);
+    }
+
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) {
+        out_msg = "Failed creating UDP socket for Wake-on-LAN";
+        return false;
+    }
+    int bcast = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+
+    sockaddr_in dst_global{};
+    dst_global.sin_family      = AF_INET;
+    dst_global.sin_port        = htons(9);
+    dst_global.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+
+    sockaddr_in dst_subnet{};
+    bool has_subnet = false;
+    in_addr parsed_ip{};
+    if (!tv_ip.empty() && inet_aton(tv_ip.c_str(), &parsed_ip)) {
+        dst_subnet.sin_family      = AF_INET;
+        dst_subnet.sin_port        = htons(9);
+        dst_subnet.sin_addr.s_addr = (parsed_ip.s_addr & htonl(0xFFFFFF00u)) | htonl(0x000000FFu);
+        has_subnet                 = true;
+    }
+
+    for (int burst = 0; burst < 3; ++burst) {
+        sendto(fd, pkt, sizeof(pkt), 0, reinterpret_cast<const sockaddr*>(&dst_global), sizeof(dst_global));
+        if (has_subnet) {
+            sendto(fd, pkt, sizeof(pkt), 0, reinterpret_cast<const sockaddr*>(&dst_subnet), sizeof(dst_subnet));
+        }
+        if (burst < 2) vTaskDelay(std::max<TickType_t>(2, pdMS_TO_TICKS(40)));
+    }
+    close(fd);
+
+    mclog::tagInfo(TAG, "Sent Wake-on-LAN magic packet to {} ({})", tv_name, mac_str);
+    out_msg = "Sent Wake-on-LAN magic packet to " + tv_name + " (" + mac_str + ")";
+    return true;
+}
+
 bool TvRemoteService::sendKeyByName(const std::string& action, int count, std::string& out_msg)
 {
+    const std::string act_lo = to_lower_str(community::trim(action));
+    if (act_lo == "wol" || act_lo == "wake_on_lan") {
+        return sendWakeOnLan(out_msg);
+    }
+
+    const bool explicit_wake = (act_lo == "wakeup" || act_lo == "wake" || act_lo == "power_on" || act_lo == "on");
+    const bool power_toggle  = (act_lo == "power" || act_lo == "toggle_power");
+    std::string wol_msg;
+    bool wol_sent = explicit_wake ? sendWakeOnLan(wol_msg) : false;
+
     int kc = keycodeFromAction(action);
     if (kc <= 0) {
+        if (wol_sent) {
+            out_msg = wol_msg;
+            return true;
+        }
         out_msg = "Unknown TV action: " + action;
         return false;
     }
     std::string err;
     if (!sendKey(kc, count, &err)) {
+        if (!wol_sent && power_toggle) {
+            wol_sent = sendWakeOnLan(wol_msg);
+        }
+        if (wol_sent) {
+            out_msg = wol_msg + " (TV waking up from standby)";
+            return true;
+        }
         out_msg = err;
         return false;
     }
-    out_msg = "Sent TV " + action + (count > 1 ? (" x" + std::to_string(count)) : "");
+    out_msg = wol_sent ? (wol_msg + " and sent " + action)
+                       : ("Sent TV " + action + (count > 1 ? (" x" + std::to_string(count)) : ""));
     return true;
 }
 

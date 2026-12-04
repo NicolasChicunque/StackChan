@@ -8,6 +8,7 @@
 #include <apps/common/common.h>
 #include <apps/common/community_helpers.h>
 #include <assets/assets.h>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <hal/hal.h>
@@ -50,6 +51,32 @@ std::string short_label(const std::string& s, size_t max_len)
     return s.substr(0, max_len);
 }
 
+bool is_valid_ipv4(const std::string& s)
+{
+    int parts = 0;
+    size_t i  = 0;
+    while (i < s.size()) {
+        if (parts >= 4) return false;
+        size_t start = i;
+        int val      = 0;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+            val = val * 10 + (s[i] - '0');
+            if (val > 255) return false;
+            ++i;
+        }
+        if (i == start || (i - start > 1 && s[start] == '0')) return false;
+        ++parts;
+        if (i < s.size()) {
+            if (s[i] != '.') return false;
+            ++i;
+            if (i == s.size()) return false;
+        }
+    }
+    return parts == 4;
+}
+
+static constexpr const char* kRoomPresets[4] = {"Living", "Bedroom", "Studio", "Office"};
+
 }  // namespace
 
 /* -------------------------------------------------------------------------- */
@@ -91,21 +118,29 @@ void AppTv::onOpen()
     auto& tv = TvRemoteService::instance();
     tv.loadConfig();
 
-    _overlay           = Overlay::None;
-    _tab               = tv.isPaired() ? Tab::Remote : Tab::Setup;
-    _last_ui_ms        = 0;
-    _busy              = false;
-    _pending_open_pin  = false;
-    _pending_pair_done = false;
-    _setup_list_dirty  = false;
-    _apps_page         = 0;
-    _shown_apps_ver    = 0;
+    _overlay               = Overlay::None;
+    _tab                   = tv.isPaired() ? Tab::Remote : Tab::Setup;
+    _last_ui_ms            = 0;
+    _busy                  = false;
+    _pair_in_flight        = false;
+    _pending_open_pin      = false;
+    _pending_pair_done     = false;
+    _pending_pair_fail     = false;
+    _pending_pin_retry     = false;
+    _setup_list_dirty      = false;
+    _apps_page             = 0;
+    _shown_apps_ver        = 0;
     _ip_draft.clear();
     _pin_draft.clear();
+    _wiz_target_ip.clear();
+    _wiz_target_name.clear();
+    _wiz_pair_msg.clear();
+    _wiz_pair_failed       = false;
+    _del_confirm_until_ms  = 0;
     {
         std::lock_guard<std::mutex> lk(_ui_mtx);
         _discovered.clear();
-        _feedback_msg = tv.isPaired() ? "Connecting..." : "Tap SCAN TV or + ADD IP to pair";
+        _feedback_msg = tv.isPaired() ? "Connecting..." : "Tap + ADD TV or SCAN TV";
         _feedback_err = false;
         _feedback_ms  = 0;
     }
@@ -151,12 +186,22 @@ void AppTv::onRunning()
         if (_pending_open_pin.exchange(false)) {
             _pin_draft.clear();
             refresh_pin_display();
-            set_overlay(Overlay::PinEntry);
+            set_overlay(Overlay::WizPin);
+        }
+        if (_pending_pin_retry.exchange(false)) {
+            _pin_draft.clear();
+            refresh_pin_display();
+        }
+        if (_pending_pair_fail.exchange(false)) {
+            _wiz_pair_failed = true;
+            refresh_pair_wait_display();
+            set_overlay(Overlay::WizPairWait);
         }
         if (_pending_pair_done.exchange(false)) {
-            set_overlay(Overlay::None);
             rebuild_setup_list();
-            switch_tab(Tab::Remote);
+            refresh_setup_view();
+            refresh_done_display();
+            set_overlay(Overlay::WizDone);
         }
         if (_setup_list_dirty.exchange(false)) {
             rebuild_setup_list();
@@ -207,10 +252,15 @@ void AppTv::start_worker()
     _worker_running = true;
     _worker_exited  = false;
 
-    // Internal SRAM stack (8 KB) for PSA RSA-2048 keygen, MbedTLS pairing & NVS writes
-    BaseType_t ok = xTaskCreatePinnedToCore(worker_task_entry, "tv_ui_wrk", 8192, this, 4, nullptr, 0);
+    // 12 KB PSRAM stack (all NVS writes marshal through SafeNvs internal-SRAM worker)
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(worker_task_entry, "tv_ui_wrk", 12288, this, 4, nullptr, 0,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ok != pdPASS) {
+        ok = xTaskCreatePinnedToCore(worker_task_entry, "tv_ui_wrk", 6144, this, 4, nullptr, 0);
+    }
     if (ok != pdPASS) {
         mclog::tagError(TAG, "Failed to create tv_ui_wrk task");
+        set_feedback("Out of RAM (worker failed)", true);
         _worker_running = false;
         _worker_exited  = true;
     }
@@ -360,15 +410,28 @@ void AppTv::process_job(const Job& job)
 
         case JobType::StartPairing: {
             if (!WifiManager::GetInstance().IsConnected()) {
+                _pair_in_flight.store(false);
+                {
+                    std::lock_guard<std::mutex> lk(_ui_mtx);
+                    _wiz_pair_msg = "Wi-Fi is not connected.\nConfigure Wi-Fi in SETUP first.";
+                }
                 set_feedback("Connect Wi-Fi first", true);
+                _pending_pair_fail.store(true);
                 return;
             }
             set_feedback("Contacting TV (cert + TLS)...");
             if (tv.startPairing(job.arg, msg)) {
+                _pair_in_flight.store(false);
                 set_feedback("Enter the 6-char code shown on TV");
                 _pending_open_pin.store(true);
             } else {
+                _pair_in_flight.store(false);
+                {
+                    std::lock_guard<std::mutex> lk(_ui_mtx);
+                    _wiz_pair_msg = msg + "\nMake sure TV is ON & on same Wi-Fi.";
+                }
                 set_feedback(msg, true);
+                _pending_pair_fail.store(true);
             }
             return;
         }
@@ -376,17 +439,29 @@ void AppTv::process_job(const Job& job)
         case JobType::FinishPairing: {
             set_feedback("Verifying PIN with TV...");
             if (tv.finishPairing(job.arg, msg)) {
-                set_feedback("Paired! Controlling TV...");
+                _pair_in_flight.store(false);
+                set_feedback("TV Paired!");
                 _pending_pair_done.store(true);
                 std::string st_msg;
                 if (tv.refreshStatus(st_msg)) set_feedback(st_msg);
             } else {
+                _pair_in_flight.store(false);
                 set_feedback(msg, true);
+                if (tv.getStatus().pairing_active) {
+                    _pending_pin_retry.store(true);
+                } else {
+                    {
+                        std::lock_guard<std::mutex> lk(_ui_mtx);
+                        _wiz_pair_msg = msg + "\nTap RETRY to get a new code.";
+                    }
+                    _pending_pair_fail.store(true);
+                }
             }
             return;
         }
 
         case JobType::CancelPairing: {
+            _pair_in_flight.store(false);
             tv.cancelPairing();
             set_feedback("Pairing cancelled");
             return;
@@ -494,7 +569,9 @@ void AppTv::build_ui()
     lv_label_set_text(_lbl_footer, "Ready");
 
     build_overlay_ip(top_y);
+    build_overlay_pair_wait(top_y);
     build_overlay_pin(top_y);
+    build_overlay_done(top_y);
 }
 
 void AppTv::build_tab_remote(int content_y, int content_h)
@@ -683,7 +760,7 @@ void AppTv::build_tab_setup(int content_y, int content_h)
 
     _lbl_tv_hdr = lv_label_create(card);
     lv_obj_set_pos(_lbl_tv_hdr, 65, 5);
-    lv_obj_set_width(_lbl_tv_hdr, 182);
+    lv_obj_set_width(_lbl_tv_hdr, 174);
     lv_label_set_long_mode(_lbl_tv_hdr, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_font(_lbl_tv_hdr, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(_lbl_tv_hdr, lv_color_hex(COL_WHITE), 0);
@@ -691,41 +768,64 @@ void AppTv::build_tab_setup(int content_y, int content_h)
 
     _lbl_tv_sub = lv_label_create(card);
     lv_obj_set_pos(_lbl_tv_sub, 65, 24);
-    lv_obj_set_width(_lbl_tv_sub, 182);
+    lv_obj_set_width(_lbl_tv_sub, 174);
     lv_label_set_long_mode(_lbl_tv_sub, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_font(_lbl_tv_sub, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(_lbl_tv_sub, lv_color_hex(COL_DIM), 0);
-    lv_label_set_text(_lbl_tv_sub, "Tap SCAN TV or + ADD IP");
+    lv_label_set_text(_lbl_tv_sub, "Tap + ADD TV or SCAN TV");
 
-    _btn_del_tv = make_btn(card, 252, 8, 46, 28, "DEL", COL_CARD_HI, COL_RED, &lv_font_montserrat_12);
+    _btn_del_tv = make_btn(card, 242, 4, 58, 36, "DEL", COL_CARD_HI, COL_RED, &lv_font_montserrat_12);
+    _lbl_del_tv = lv_obj_get_child(_btn_del_tv, 0);
     lv_obj_add_event_cb(
         _btn_del_tv,
         [](lv_event_t* e) {
-            static_cast<AppTv*>(lv_event_get_user_data(e))->enqueue_job(JobType::RemoveActiveTv);
+            auto* self   = static_cast<AppTv*>(lv_event_get_user_data(e));
+            uint32_t now = GetHAL().millis();
+            if (self->_del_confirm_until_ms == 0 || static_cast<int32_t>(now - self->_del_confirm_until_ms) >= 0) {
+                self->_del_confirm_until_ms = now + 5000;
+                self->set_feedback("Tap SURE? again to delete TV", true);
+                self->refresh_setup_view();
+                return;
+            }
+            self->_del_confirm_until_ms = 0;
+            auto& tv = TvRemoteService::instance();
+            int idx  = tv.getActiveTvIndex();
+            if (idx >= 0 && tv.removeTv(idx)) {
+                {
+                    std::lock_guard<std::mutex> lk(self->_ui_mtx);
+                    self->_discovered.clear();
+                }
+                self->set_feedback("Removed TV from saved list");
+                self->refresh_setup_view();
+                self->rebuild_setup_list();
+            } else {
+                self->set_feedback("No TV selected to remove", true);
+                self->refresh_setup_view();
+            }
         },
         LV_EVENT_CLICKED, this);
 
-    // Action row: SCAN TV | + ADD IP | PAIR TV
+    // Action row: + ADD TV (guided wizard) | SCAN TV | PAIR TV
     const int act_y  = 49;
-    lv_obj_t* b_scan = make_btn(_tab_setup, 8, act_y, 98, 32, "SCAN TV", COL_TEAL_DK, COL_WHITE, &lv_font_montserrat_12);
-    lv_obj_add_event_cb(
-        b_scan,
-        [](lv_event_t* e) {
-            static_cast<AppTv*>(lv_event_get_user_data(e))->enqueue_job(JobType::DiscoverTvs);
-        },
-        LV_EVENT_CLICKED, this);
-
-    lv_obj_t* b_ip = make_btn(_tab_setup, 111, act_y, 98, 32, "+ ADD IP", COL_CARD_HI, COL_WHITE, &lv_font_montserrat_12);
+    lv_obj_t* b_ip   = make_btn(_tab_setup, 8, act_y, 98, 32, "+ ADD TV", COL_GREEN, COL_WHITE, &lv_font_montserrat_12);
     lv_obj_add_event_cb(
         b_ip,
         [](lv_event_t* e) {
             auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
-            // Pre-fill subnet prefix from current Wi-Fi IP to speed up adding TV #2 / #3
             std::string wf_ip = WifiManager::GetInstance().GetIpAddress();
             auto last_dot     = wf_ip.rfind('.');
             self->_ip_draft   = (last_dot != std::string::npos) ? wf_ip.substr(0, last_dot + 1) : "";
             self->refresh_ip_display();
-            self->set_overlay(Overlay::IpEdit);
+            self->set_overlay(Overlay::WizIp);
+            self->set_feedback("Step 1/3: Enter your TV's IP address");
+        },
+        LV_EVENT_CLICKED, this);
+
+    lv_obj_t* b_scan = make_btn(_tab_setup, 111, act_y, 98, 32, "SCAN TV", COL_TEAL_DK, COL_WHITE, &lv_font_montserrat_12);
+    lv_obj_add_event_cb(
+        b_scan,
+        [](lv_event_t* e) {
+            static_cast<AppTv*>(lv_event_get_user_data(e))->enqueue_job(JobType::DiscoverTvs);
         },
         LV_EVENT_CLICKED, this);
 
@@ -734,13 +834,13 @@ void AppTv::build_tab_setup(int content_y, int content_h)
     lv_obj_add_event_cb(
         b_pair,
         [](lv_event_t* e) {
-            auto* self     = static_cast<AppTv*>(lv_event_get_user_data(e));
-            std::string ip = TvRemoteService::instance().getTvIp();
-            if (ip.empty()) {
-                self->set_feedback("Scan or add TV IP first", true);
+            auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
+            auto st    = TvRemoteService::instance().getStatus();
+            if (st.tv_ip.empty()) {
+                self->set_feedback("Tap + ADD TV or SCAN TV first", true);
                 return;
             }
-            self->enqueue_job(JobType::StartPairing, ip);
+            self->begin_guided_pairing(st.tv_ip, st.tv_name);
         },
         LV_EVENT_CLICKED, this);
 
@@ -765,15 +865,22 @@ void AppTv::build_overlay_ip(int top_y)
     lv_obj_set_size(_ov_ip, W, oh);
     style_box(_ov_ip, COL_BG, 0);
 
-    lv_obj_t* b_cancel = make_btn(_ov_ip, 8, 2, 74, 26, "< BACK", COL_CARD_HI, COL_TEXT, &lv_font_montserrat_12);
+    lv_obj_t* hdr = lv_label_create(_ov_ip);
+    lv_obj_set_pos(hdr, 8, 0);
+    lv_obj_set_width(hdr, 304);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(COL_TEAL), 0);
+    lv_label_set_text(hdr, "STEP 1/3  ENTER TV IP ADDRESS");
+
+    lv_obj_t* b_cancel = make_btn(_ov_ip, 8, 17, 68, 26, "< BACK", COL_CARD_HI, COL_TEXT, &lv_font_montserrat_12);
     lv_obj_add_event_cb(
         b_cancel,
         [](lv_event_t* e) { static_cast<AppTv*>(lv_event_get_user_data(e))->set_overlay(Overlay::None); },
         LV_EVENT_CLICKED, this);
 
     lv_obj_t* box = lv_obj_create(_ov_ip);
-    lv_obj_set_pos(box, 88, 2);
-    lv_obj_set_size(box, 224, 26);
+    lv_obj_set_pos(box, 80, 17);
+    lv_obj_set_size(box, 232, 26);
     style_box(box, COL_CARD, 8);
 
     _lbl_ip_val = lv_label_create(box);
@@ -789,9 +896,9 @@ void AppTv::build_overlay_ip(int top_y)
         if (k) self->on_ip_key(k);
     };
 
-    const int ky0   = 34;
+    const int ky0   = 47;
     const int gap   = 4;
-    const int row_h = (oh - ky0 - 6 - 3 * gap) / 4;
+    const int row_h = (oh - ky0 - 4 - 3 * gap) / 4;
     const int col_w = 73;
 
     static constexpr const char* kRows[3][4] = {
@@ -810,10 +917,83 @@ void AppTv::build_overlay_ip(int top_y)
     const int r3y  = ky0 + 3 * (row_h + gap);
     const int wide = col_w * 2 + gap;
     make_key_btn(_ov_ip, 8, r3y, wide, row_h, "0", "0", COL_CARD_HI, COL_WHITE, &lv_font_montserrat_16, on_k, this);
-    make_key_btn(_ov_ip, 8 + wide + gap, r3y, wide, row_h, "ADD TV", "OK", COL_GREEN, COL_WHITE,
-                 &lv_font_montserrat_14, on_k, this);
+    _btn_ip_next = make_key_btn(_ov_ip, 8 + wide + gap, r3y, wide, row_h, "NEXT >", "OK", COL_CARD, COL_DIM,
+                                &lv_font_montserrat_14, on_k, this);
 
     lv_obj_add_flag(_ov_ip, LV_OBJ_FLAG_HIDDEN);
+}
+
+void AppTv::build_overlay_pair_wait(int top_y)
+{
+    const int oy = top_y + 2;
+    const int oh = 216 - oy;
+
+    _ov_pair_wait = lv_obj_create(_root);
+    lv_obj_set_pos(_ov_pair_wait, 0, oy);
+    lv_obj_set_size(_ov_pair_wait, W, oh);
+    style_box(_ov_pair_wait, COL_BG, 0);
+
+    lv_obj_t* hdr = lv_label_create(_ov_pair_wait);
+    lv_obj_set_pos(hdr, 8, 2);
+    lv_obj_set_width(hdr, 304);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(COL_TEAL), 0);
+    lv_label_set_text(hdr, "STEP 2/3  PAIR WITH TV");
+
+    lv_obj_t* card = lv_obj_create(_ov_pair_wait);
+    lv_obj_set_pos(card, 8, 22);
+    lv_obj_set_size(card, 304, oh - 66);
+    style_box(card, COL_CARD, 12);
+
+    _lbl_pw_title = lv_label_create(card);
+    lv_obj_set_pos(_lbl_pw_title, 10, 12);
+    lv_obj_set_width(_lbl_pw_title, 284);
+    lv_obj_set_style_text_align(_lbl_pw_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(_lbl_pw_title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(_lbl_pw_title, lv_color_hex(COL_WHITE), 0);
+    lv_label_set_text(_lbl_pw_title, "Connecting...");
+
+    _lbl_pw_msg = lv_label_create(card);
+    lv_obj_set_pos(_lbl_pw_msg, 10, 42);
+    lv_obj_set_width(_lbl_pw_msg, 284);
+    lv_label_set_long_mode(_lbl_pw_msg, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(_lbl_pw_msg, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(_lbl_pw_msg, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(_lbl_pw_msg, lv_color_hex(COL_DIM), 0);
+    lv_label_set_text(_lbl_pw_msg, "Check your TV screen for the 6-char code...");
+
+    const int by = oh - 38;
+    lv_obj_t* b_cancel = make_btn(_ov_pair_wait, 8, by, 96, 32, "CANCEL", COL_CARD_HI, COL_RED, &lv_font_montserrat_12);
+    lv_obj_add_event_cb(
+        b_cancel,
+        [](lv_event_t* e) {
+            auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
+            self->set_overlay(Overlay::None);
+            self->enqueue_job(JobType::CancelPairing);
+        },
+        LV_EVENT_CLICKED, this);
+
+    _btn_pw_edit = make_btn(_ov_pair_wait, 112, by, 96, 32, "< EDIT IP", COL_CARD_HI, COL_WHITE, &lv_font_montserrat_12);
+    lv_obj_add_event_cb(
+        _btn_pw_edit,
+        [](lv_event_t* e) {
+            auto* self     = static_cast<AppTv*>(lv_event_get_user_data(e));
+            self->_ip_draft = self->_wiz_target_ip;
+            self->refresh_ip_display();
+            self->set_overlay(Overlay::WizIp);
+        },
+        LV_EVENT_CLICKED, this);
+
+    _btn_pw_retry = make_btn(_ov_pair_wait, 216, by, 96, 32, "RETRY", COL_BLUE, COL_WHITE, &lv_font_montserrat_12);
+    lv_obj_add_event_cb(
+        _btn_pw_retry,
+        [](lv_event_t* e) {
+            auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
+            self->begin_guided_pairing(self->_wiz_target_ip, self->_wiz_target_name);
+        },
+        LV_EVENT_CLICKED, this);
+
+    lv_obj_add_flag(_ov_pair_wait, LV_OBJ_FLAG_HIDDEN);
 }
 
 void AppTv::build_overlay_pin(int top_y)
@@ -826,7 +1006,14 @@ void AppTv::build_overlay_pin(int top_y)
     lv_obj_set_size(_ov_pin, W, oh);
     style_box(_ov_pin, COL_BG, 0);
 
-    lv_obj_t* b_cancel = make_btn(_ov_pin, 8, 2, 72, 26, "CANCEL", COL_RED, COL_WHITE, &lv_font_montserrat_12);
+    lv_obj_t* hdr = lv_label_create(_ov_pin);
+    lv_obj_set_pos(hdr, 8, 0);
+    lv_obj_set_width(hdr, 304);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(COL_TEAL), 0);
+    lv_label_set_text(hdr, "STEP 2/3  TYPE 6-CHAR CODE FROM TV");
+
+    lv_obj_t* b_cancel = make_btn(_ov_pin, 8, 17, 72, 26, "CANCEL", COL_RED, COL_WHITE, &lv_font_montserrat_12);
     lv_obj_add_event_cb(
         b_cancel,
         [](lv_event_t* e) {
@@ -837,7 +1024,7 @@ void AppTv::build_overlay_pin(int top_y)
         LV_EVENT_CLICKED, this);
 
     lv_obj_t* box = lv_obj_create(_ov_pin);
-    lv_obj_set_pos(box, 84, 2);
+    lv_obj_set_pos(box, 84, 17);
     lv_obj_set_size(box, 152, 26);
     style_box(box, COL_CARD, 8);
 
@@ -847,15 +1034,17 @@ void AppTv::build_overlay_pin(int top_y)
     lv_obj_set_style_text_color(_lbl_pin_val, lv_color_hex(COL_AMBER), 0);
     lv_label_set_text(_lbl_pin_val, "PIN: ______");
 
-    _btn_pin_ok = make_btn(_ov_pin, 240, 2, 72, 26, "PAIR", COL_GREEN, COL_WHITE, &lv_font_montserrat_12);
+    _btn_pin_ok = make_btn(_ov_pin, 240, 17, 72, 26, "PAIR", COL_GREEN, COL_WHITE, &lv_font_montserrat_12);
     lv_obj_add_event_cb(
         _btn_pin_ok,
         [](lv_event_t* e) {
             auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
+            if (self->_pair_in_flight.load()) return;
             if (self->_pin_draft.size() != 6) {
                 self->set_feedback("Enter all 6 hex characters", true);
                 return;
             }
+            self->_pair_in_flight.store(true);
             self->enqueue_job(JobType::FinishPairing, self->_pin_draft);
         },
         LV_EVENT_CLICKED, this);
@@ -873,10 +1062,10 @@ void AppTv::build_overlay_pin(int top_y)
         {"C", "D", "E", "F", "DEL", "CLR"},
     };
 
-    const int ky0   = 34;
+    const int ky0   = 47;
     const int gap   = 4;
     const int col_w = 47;
-    const int row_h = (oh - ky0 - 6 - 2 * gap) / 3;
+    const int row_h = (oh - ky0 - 4 - 2 * gap) / 3;
 
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 6; ++c) {
@@ -893,6 +1082,78 @@ void AppTv::build_overlay_pin(int top_y)
     lv_obj_add_flag(_ov_pin, LV_OBJ_FLAG_HIDDEN);
 }
 
+void AppTv::build_overlay_done(int top_y)
+{
+    const int oy = top_y + 2;
+    const int oh = 216 - oy;
+
+    _ov_done = lv_obj_create(_root);
+    lv_obj_set_pos(_ov_done, 0, oy);
+    lv_obj_set_size(_ov_done, W, oh);
+    style_box(_ov_done, COL_BG, 0);
+
+    lv_obj_t* hdr = lv_label_create(_ov_done);
+    lv_obj_set_pos(hdr, 8, 2);
+    lv_obj_set_width(hdr, 304);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(COL_GREEN), 0);
+    lv_label_set_text(hdr, "STEP 3/3  TV PAIRED & READY!");
+
+    lv_obj_t* card = lv_obj_create(_ov_done);
+    lv_obj_set_pos(card, 8, 22);
+    lv_obj_set_size(card, 304, 46);
+    style_box(card, COL_CARD, 10);
+
+    _lbl_done_sub = lv_label_create(card);
+    lv_obj_center(_lbl_done_sub);
+    lv_obj_set_width(_lbl_done_sub, 288);
+    lv_obj_set_style_text_align(_lbl_done_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(_lbl_done_sub, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(_lbl_done_sub, lv_color_hex(COL_WHITE), 0);
+    lv_label_set_text(_lbl_done_sub, "TV Paired!");
+
+    lv_obj_t* lbl_rn = lv_label_create(_ov_done);
+    lv_obj_set_pos(lbl_rn, 8, 74);
+    lv_obj_set_width(lbl_rn, 304);
+    lv_obj_set_style_text_font(lbl_rn, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(lbl_rn, lv_color_hex(COL_DIM), 0);
+    lv_label_set_text(lbl_rn, "Optional: tap a room name:");
+
+    const int cw = 72;
+    for (int i = 0; i < 4; ++i) {
+        _btn_name[i] = make_btn(_ov_done, 8 + i * (cw + 5), 94, cw, 30, kRoomPresets[i], COL_CARD_HI, COL_WHITE,
+                                &lv_font_montserrat_12);
+        lv_obj_set_user_data(_btn_name[i], reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(
+            _btn_name[i],
+            [](lv_event_t* e) {
+                auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
+                auto* tgt  = static_cast<lv_obj_t*>(lv_event_get_target(e));
+                int idx    = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(tgt)));
+                if (idx >= 0 && idx < 4) {
+                    TvRemoteService::instance().renameActiveTv(kRoomPresets[idx]);
+                    self->refresh_done_display();
+                    self->refresh_setup_view();
+                    self->rebuild_setup_list();
+                }
+            },
+            LV_EVENT_CLICKED, this);
+    }
+
+    lv_obj_t* b_open = make_btn(_ov_done, 8, oh - 40, 304, 34, "OPEN REMOTE", COL_GREEN, COL_WHITE,
+                                &lv_font_montserrat_14);
+    lv_obj_add_event_cb(
+        b_open,
+        [](lv_event_t* e) {
+            auto* self = static_cast<AppTv*>(lv_event_get_user_data(e));
+            self->set_overlay(Overlay::None);
+            self->switch_tab(Tab::Remote);
+        },
+        LV_EVENT_CLICKED, this);
+
+    lv_obj_add_flag(_ov_done, LV_OBJ_FLAG_HIDDEN);
+}
+
 void AppTv::destroy_ui()
 {
     if (_root) {
@@ -906,8 +1167,13 @@ void AppTv::destroy_ui()
     _badge_state = _lbl_badge = _lbl_footer = nullptr;
     _tab_remote = _tab_apps = _tab_setup = nullptr;
     _btn_pin_app = _lbl_pin_app = _lbl_apps_pg = _apps_grid = nullptr;
-    _lbl_tv_hdr = _lbl_tv_sub = _btn_tv_prev = _btn_tv_next = _btn_del_tv = _lbl_pair_btn = _setup_list = nullptr;
-    _ov_ip = _lbl_ip_val = _ov_pin = _lbl_pin_val = _btn_pin_ok = nullptr;
+    _lbl_tv_hdr = _lbl_tv_sub = _btn_tv_prev = _btn_tv_next = _btn_del_tv = _lbl_del_tv = _lbl_pair_btn =
+        _setup_list = nullptr;
+    _ov_ip = _lbl_ip_val = _btn_ip_next = nullptr;
+    _ov_pair_wait = _lbl_pw_title = _lbl_pw_msg = _btn_pw_retry = _btn_pw_edit = nullptr;
+    _ov_pin = _lbl_pin_val = _btn_pin_ok = nullptr;
+    _ov_done = _lbl_done_sub = nullptr;
+    for (int i = 0; i < 4; ++i) _btn_name[i] = nullptr;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -940,14 +1206,31 @@ void AppTv::switch_tab(Tab tab)
 void AppTv::set_overlay(Overlay ov)
 {
     _overlay = ov;
-    if (_ov_ip) {
-        if (ov == Overlay::IpEdit) lv_obj_remove_flag(_ov_ip, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(_ov_ip, LV_OBJ_FLAG_HIDDEN);
+    auto toggle = [](lv_obj_t* obj, bool show) {
+        if (!obj) return;
+        if (show) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    };
+    toggle(_ov_ip, ov == Overlay::WizIp);
+    toggle(_ov_pair_wait, ov == Overlay::WizPairWait);
+    toggle(_ov_pin, ov == Overlay::WizPin);
+    toggle(_ov_done, ov == Overlay::WizDone);
+}
+
+void AppTv::begin_guided_pairing(const std::string& ip, const std::string& label)
+{
+    if (ip.empty() || _pair_in_flight.load()) return;
+    _pair_in_flight.store(true);
+    _wiz_target_ip   = ip;
+    _wiz_target_name = label.empty() ? ip : label;
+    _wiz_pair_failed = false;
+    {
+        std::lock_guard<std::mutex> lk(_ui_mtx);
+        _wiz_pair_msg = "Contacting " + ip + "...\nLook at your TV screen for a 6-char code.";
     }
-    if (_ov_pin) {
-        if (ov == Overlay::PinEntry) lv_obj_remove_flag(_ov_pin, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(_ov_pin, LV_OBJ_FLAG_HIDDEN);
-    }
+    refresh_pair_wait_display();
+    set_overlay(Overlay::WizPairWait);
+    enqueue_job(JobType::StartPairing, ip);
 }
 
 void AppTv::refresh_tab_bar()
@@ -960,6 +1243,7 @@ void AppTv::refresh_tab_bar()
 
 void AppTv::on_switch_active_tv(int delta)
 {
+    _del_confirm_until_ms = 0;
     auto& tv = TvRemoteService::instance();
     auto list = tv.getSavedTvs();
     if (list.size() <= 1) return;
@@ -1072,8 +1356,18 @@ void AppTv::refresh_setup_view()
         lv_label_set_text(_lbl_pair_btn, st.paired ? "RE-PAIR" : "PAIR TV");
     }
     if (_btn_del_tv) {
-        if (st.saved_tv_count > 0) lv_obj_remove_flag(_btn_del_tv, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(_btn_del_tv, LV_OBJ_FLAG_HIDDEN);
+        if (st.saved_tv_count > 0) {
+            lv_obj_remove_flag(_btn_del_tv, LV_OBJ_FLAG_HIDDEN);
+            const bool confirming = (_del_confirm_until_ms != 0 &&
+                                     static_cast<int32_t>(GetHAL().millis() - _del_confirm_until_ms) < 0);
+            if (!confirming) _del_confirm_until_ms = 0;
+            set_btn_colors(_btn_del_tv, _lbl_del_tv, confirming ? COL_RED : COL_CARD_HI,
+                           confirming ? COL_WHITE : COL_RED);
+            if (_lbl_del_tv) lv_label_set_text(_lbl_del_tv, confirming ? "SURE?" : "DEL");
+        } else {
+            _del_confirm_until_ms = 0;
+            lv_obj_add_flag(_btn_del_tv, LV_OBJ_FLAG_HIDDEN);
+        }
     }
     const bool multi = (st.saved_tv_count > 1);
     if (_btn_tv_prev) lv_obj_set_style_bg_color(_btn_tv_prev, lv_color_hex(multi ? COL_BLUE : COL_CARD_HI), 0);
@@ -1127,9 +1421,13 @@ void AppTv::rebuild_setup_list()
                     }
                     TvRemoteService::instance().addOrSelectTv(picked.ip, picked.name);
                     bool already = TvRemoteService::instance().isPaired();
-                    self->set_feedback(already ? ("Selected " + picked.name) : ("Selected " + picked.name + " - tap PAIR TV"));
                     self->refresh_setup_view();
-                    if (already) self->enqueue_job(JobType::RefreshStatus);
+                    if (already) {
+                        self->set_feedback("Selected " + picked.name);
+                        self->enqueue_job(JobType::RefreshStatus);
+                    } else {
+                        self->begin_guided_pairing(picked.ip, picked.name);
+                    }
                 },
                 LV_EVENT_CLICKED, this);
         }
@@ -1179,9 +1477,9 @@ void AppTv::rebuild_setup_list()
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(COL_DIM), 0);
     lv_label_set_text(hint,
-                      "1. Tap SCAN TV (or + ADD IP).\n"
-                      "2. Select a TV & tap PAIR TV.\n"
-                      "3. Repeat to add up to 6 Android TVs.");
+                      "1. Tap + ADD TV (enter IP) or SCAN TV.\n"
+                      "2. Enter the 6-char code shown on TV.\n"
+                      "3. Name your TV & start controlling!");
 }
 
 void AppTv::refresh_ui(uint32_t now)
@@ -1259,9 +1557,40 @@ void AppTv::refresh_ui(uint32_t now)
 void AppTv::refresh_ip_display()
 {
     if (!_lbl_ip_val) return;
+    const bool valid = is_valid_ipv4(_ip_draft);
     std::string disp = _ip_draft.empty() ? "192.168.x.x" : (_ip_draft + "_");
     lv_label_set_text(_lbl_ip_val, disp.c_str());
-    lv_obj_set_style_text_color(_lbl_ip_val, lv_color_hex(_ip_draft.empty() ? COL_DIM : COL_TEAL), 0);
+    lv_obj_set_style_text_color(_lbl_ip_val, lv_color_hex(_ip_draft.empty() ? COL_DIM : (valid ? COL_GREEN : COL_TEAL)), 0);
+    if (_btn_ip_next) {
+        lv_obj_t* lbl = lv_obj_get_child(_btn_ip_next, 0);
+        set_btn_colors(_btn_ip_next, lbl, valid ? COL_GREEN : COL_CARD, valid ? COL_WHITE : COL_DIM);
+    }
+}
+
+void AppTv::refresh_pair_wait_display()
+{
+    if (!_lbl_pw_title || !_lbl_pw_msg) return;
+    std::string msg;
+    {
+        std::lock_guard<std::mutex> lk(_ui_mtx);
+        msg = _wiz_pair_msg;
+    }
+    if (_wiz_pair_failed) {
+        lv_label_set_text(_lbl_pw_title, "Could not pair TV");
+        lv_obj_set_style_text_color(_lbl_pw_title, lv_color_hex(COL_AMBER), 0);
+    } else {
+        std::string ttl = "Connecting " + short_label(_wiz_target_name, 15) + "...";
+        lv_label_set_text(_lbl_pw_title, ttl.c_str());
+        lv_obj_set_style_text_color(_lbl_pw_title, lv_color_hex(COL_WHITE), 0);
+    }
+    lv_label_set_text(_lbl_pw_msg, msg.c_str());
+    auto show_btn = [](lv_obj_t* b, bool show) {
+        if (!b) return;
+        if (show) lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+    };
+    show_btn(_btn_pw_retry, _wiz_pair_failed);
+    show_btn(_btn_pw_edit, _wiz_pair_failed);
 }
 
 void AppTv::refresh_pin_display()
@@ -1275,6 +1604,21 @@ void AppTv::refresh_pin_display()
     }
 }
 
+void AppTv::refresh_done_display()
+{
+    auto st = TvRemoteService::instance().getStatus();
+    if (_lbl_done_sub) {
+        std::string txt = (st.tv_name.empty() ? "Android TV" : st.tv_name) + " (" + st.tv_ip + ")";
+        lv_label_set_text(_lbl_done_sub, txt.c_str());
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!_btn_name[i]) continue;
+        const bool sel = (st.tv_name == kRoomPresets[i]);
+        lv_obj_t* lbl  = lv_obj_get_child(_btn_name[i], 0);
+        set_btn_colors(_btn_name[i], lbl, sel ? COL_BLUE : COL_CARD_HI, COL_WHITE);
+    }
+}
+
 void AppTv::on_ip_key(const char* key)
 {
     if (std::strcmp(key, "DEL") == 0) {
@@ -1282,8 +1626,8 @@ void AppTv::on_ip_key(const char* key)
     } else if (std::strcmp(key, "CLR") == 0) {
         _ip_draft.clear();
     } else if (std::strcmp(key, "OK") == 0) {
-        if (_ip_draft.size() < 7) {
-            set_feedback("Enter a valid IPv4 address", true);
+        if (!is_valid_ipv4(_ip_draft)) {
+            set_feedback("Enter a valid IPv4 (e.g. 192.168.1.50)", true);
             return;
         }
         {
@@ -1291,10 +1635,9 @@ void AppTv::on_ip_key(const char* key)
             _discovered.clear();
         }
         TvRemoteService::instance().addOrSelectTv(_ip_draft);
-        set_feedback("Added " + _ip_draft + " - tap PAIR TV");
-        set_overlay(Overlay::None);
         refresh_setup_view();
         rebuild_setup_list();
+        begin_guided_pairing(_ip_draft, _ip_draft);
         return;
     } else if (_ip_draft.size() < 15) {
         _ip_draft.append(key);

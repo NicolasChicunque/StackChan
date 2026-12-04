@@ -28,7 +28,7 @@ public:
     static constexpr uint16_t kRemotePort = 6466;
     static constexpr uint16_t kPairPort   = 6467;
     static constexpr size_t kMaxSavedTvs  = 6;
-    static constexpr size_t kMaxLearned   = 24;
+    static constexpr size_t kMaxLearned   = 12;
 
     struct DiscoveredTv {
         std::string name;
@@ -39,6 +39,7 @@ public:
         std::string ip;
         std::string name;
         bool paired = false;
+        std::string mac;  // Optional "AA:BB:CC:DD:EE:FF" (auto-learned via ARP or entered in Web Setup) for WoL
     };
 
     struct TvAppEntry {
@@ -79,6 +80,7 @@ public:
     std::vector<TvDevice> getSavedTvs() const;
     int getActiveTvIndex() const;
     int addOrSelectTv(const std::string& ip, const std::string& name = "");
+    bool renameActiveTv(const std::string& name);
     bool selectTv(int index);
     bool cycleNextTv(bool paired_only = false);
     bool selectTvByQuery(const std::string& query, std::string& out_msg);
@@ -103,6 +105,7 @@ public:
     // Remote control commands (port 6466, auto-connects lazily & disconnects after idle timeout)
     bool sendKey(int keycode, int count = 1, std::string* out_err = nullptr);
     bool sendKeyByName(const std::string& action, int count, std::string& out_msg);
+    bool sendWakeOnLan(std::string& out_msg);
     bool launchApp(const std::string& app_or_url, std::string& out_msg);
     bool searchYouTube(const std::string& query, std::string& out_msg);
     bool sendText(const std::string& text, std::string& out_msg);
@@ -137,6 +140,7 @@ private:
     void sync_active_fields_locked();
     void save_tvs_nvs_locked();
     void load_tvs_nvs_locked();
+    void try_learn_active_mac_from_arp();
     void load_apps_nvs_and_sd_locked();
     void save_learned_apps_nvs_locked();
     void note_foreground_app_locked(const std::string& pkg);
@@ -169,7 +173,7 @@ private:
     std::vector<uint8_t> _cert_der;
     std::vector<uint8_t> _key_der;
 
-    // Learned/pinned TV apps (from live TV packages) + optional /sd/config/tv_apps.txt
+    // Learned/pinned TV apps (from live TV packages or Web Setup JSON)
     struct LearnedApp {
         std::string package;
         std::string label;
