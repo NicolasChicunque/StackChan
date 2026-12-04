@@ -121,6 +121,7 @@ private:
     std::atomic<float> _energy_level{0.0f};
     std::array<std::atomic<uint8_t>, 8> _eq_bars{};
 
+    std::atomic<int> _pending_mode{-1};
     // Pending cross-thread actions (from Web / USB / Head gestures)
     mutable std::mutex _cmd_mtx;
     std::atomic<int> _pending_vol{-1};

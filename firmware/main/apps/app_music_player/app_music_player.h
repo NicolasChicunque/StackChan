@@ -5,6 +5,7 @@
  */
 #pragma once
 #include "music_wifi_service.h"
+#include <hal/storage/sd_storage_service.h>
 #include <mooncake.h>
 #include <smooth_ui_toolkit.hpp>
 #include <smooth_lvgl.hpp>
@@ -173,7 +174,7 @@ private:
 
     /* ------------------------------ State --------------------------------- */
     bool _sd_mounted          = false;
-    void* _sd_card_handle     = nullptr;
+    hal::storage::SdStorageService::ScopedMount _sd_lease;
     bool _scan_error          = false;
     int _scan_entries         = 0;
     std::string _scan_other_ext;

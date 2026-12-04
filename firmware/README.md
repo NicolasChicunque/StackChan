@@ -42,9 +42,15 @@ idf.py -DSTACKCHAN_ENABLE_APP_MUSIC=ON -DSTACKCHAN_ENABLE_APP_ALARM=OFF -DSTACKC
 
 ## Built-in Apps
 
-- **Stock M5Stack:** `AI.AGENT`, `AVATAR`, `ESPNOW.REMOTE`, `APP.CENTER` *(with Community/Official store toggle & SD cache)*, `EZDATA`, `DANCE`, `SETUP`
-- **Community Suite:** `MUSIC` (SD MP3/WAV + Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `TV` (Direct Wi-Fi Android TV / Google TV Remote Protocol v2 with mDNS scan, 6-char Hex PIN pairing, D-Pad/media remote & quick app launchers), `VOICE` (Half-duplex Voice OS with Gemini Live chat, local VAD, `SLEEP` offline Wake Word via built-in WakeNet9L or `/sd/config/voice.txt` + `/sd/models/srmodels_mn7_en.bin`, and extensible `IVoiceSkill` modules with full parity: `AlarmService` alarms/timers/stopwatch/tones, `SpeakerWifiService` + `SpeakerUacService` Wi-Fi/USB-C external speaker, `MusicEngine` SD/radio, `TvRemoteService` Android TV voice control, robot dance/motion & device battery/brightness telemetry)
+- **Stock M5Stack:** `AI.AGENT`, `AVATAR`, `ESPNOW.REMOTE`, `APP.CENTER` *(with Community/Official store toggle & SD cache)*, `EZDATA`, `DANCE`, `SETUP` *(with autonomous Web Setup `:80` AP/LAN portal, `"Use Offline"` startup flow, Device settings, Hardware Test & manual SD Import)*
+- **Community Suite:** `MUSIC` (SD MP3/WAV + NVS/SD Internet Radio + Web/QR Remote), `ALARM` (Alarm/Timer/Stopwatch + RTC + SD MP3 ringtones + Nightstand), `GEMINI` (Direct Gemini Live API + Auto-Attach MCP bridge), `MCP` (Legacy HTTP bridge), `SPEAKER` (Wi-Fi Web/UDP + USB-C OTG UAC2 External Speaker with FFT lip-sync & dance), `TV` (Direct Wi-Fi Android TV / Google TV Remote Protocol v2 with mDNS scan, 6-char Hex PIN pairing, D-Pad/media remote & quick app launchers), `VOICE` (Half-duplex Voice OS with Gemini Live chat, local VAD, `SLEEP` offline Wake Word via built-in WakeNet9L or optional MultiNet7, shared NVS ConfigRegistry settings, and extensible `IVoiceSkill` modules with full parity across Alarm, Speaker, Music, TV, robot motion & device telemetry)
 - **Community Labs Pack:** `FX`, `HEALTH`, `GAMES`, `DECK`, `NFC`, `HOME`, `CALENDAR`, `ENGLISH`, `TRAKT`, `FILES`, `COMPANION`, `SENTINEL`
+
+## Autonomous Configuration & Storage Architecture
+
+- **`hal/config/SafeNvs` & `ConfigRegistry`:** Non-aborting NVS storage (`nvs` `16 KB` partition, compact JSON v1 per namespace), UTF-8 byte-safe truncation, one-time idempotent migration from legacy `app_gemini` / `gemini_live` namespaces into `app_voice`, and canonical JSON backup export/restore (`{"version":1,"sections":{...}}`).
+- **`hal/storage/SdStorageService`:** Serialized, ref-counted FAT32 mount leases on `SPI3_HOST` / `GPIO_NUM_4` with `NoCard` vs `NotFat32` detection. Boot never requires microSD, and legacy `/sd/config/*.txt` files are imported only manually via **`SETUP → Advanced → Import from microSD`**.
+- **`hal/web_setup/WebSetupService`:** On-demand HTTP `:80` portal serving gzipped `setup_portal.html` (~8 KB) over SoftAP (`<RobotName>-XXXX`, DNS captive portal `:53` + APSTA verification) or LAN (on-screen 6-char token auth). Automatically shuts down after inactivity or user exit so apps regain full SRAM/LWIP sockets.
 
 ## Fast Local Iteration (Desktop UI Simulator & ccache Builds)
 
@@ -72,7 +78,7 @@ Use [`scripts/fast_build.ps1`](scripts/fast_build.ps1) to automatically enable `
 
 ## Host-Side Unit Tests
 
-Motion coordinate helpers can be tested without ESP-IDF hardware:
+Motion coordinate helpers (`motion_math_test`) and NVS config / JSON / migration / legacy SD import logic (`config_registry_test`) can be built and verified without ESP-IDF hardware:
 
 ```bash
 cmake -S tests -B build-host-tests

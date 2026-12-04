@@ -11,18 +11,17 @@
 
 #include <audio/audio_codec.h>
 #include <board.h>
-#include <driver/sdspi_host.h>
 #include <esp_aac_dec.h>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
-#include <esp_vfs_fat.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <hal/board/config.h>
+#include <hal/config/config_registry.h>
+#include <hal/config/safe_nvs.h>
 #include <hal/hal.h>
+#include <hal/storage/sd_storage_service.h>
 #include <mooncake_log.h>
-#include <sdmmc_cmd.h>
-#include <settings.h>
 
 #include <algorithm>
 #include <cctype>
@@ -207,49 +206,22 @@ void MusicEngine::stop()
 
 bool MusicEngine::mount_sd()
 {
-    struct stat st = {};
-    if (stat(TRACK_DIR, &st) == 0) {
-        _sd_mounted = true;
-        _sd_owned   = false;
+    if (_sd_mounted && _sd_lease.ok()) {
         return true;
     }
-
-    esp_vfs_fat_sdmmc_mount_config_t mount_config = {};
-    mount_config.format_if_mount_failed           = false;
-    mount_config.max_files                        = 2;
-    mount_config.allocation_unit_size             = 16 * 1024;
-
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot         = SPI3_HOST;
-    host.max_freq_khz = 20000;
-
-    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_config.gpio_cs               = GPIO_NUM_4;
-    slot_config.host_id               = SPI3_HOST;
-
-    sdmmc_card_t* card = nullptr;
-    esp_err_t ret      = esp_vfs_fat_sdspi_mount(TRACK_DIR, &host, &slot_config, &mount_config, &card);
-    if (ret != ESP_OK) {
-        mclog::tagWarn(TAG, "SD mount failed: {}", esp_err_to_name(ret));
-        _sd_mounted = false;
-        _sd_owned   = false;
+    _sd_lease   = hal::storage::SdStorageService::instance().acquireMount(20000, 2000);
+    _sd_mounted = _sd_lease.ok();
+    if (!_sd_mounted) {
+        mclog::tagWarn(TAG, "SD mount failed: {}", hal::storage::mountResultMessage(_sd_lease.result()));
         return false;
     }
-
-    _sd_card_handle = card;
-    _sd_mounted     = true;
-    _sd_owned       = true;
     mclog::tagInfo(TAG, "SD mounted at /sd");
     return true;
 }
 
 void MusicEngine::unmount_sd()
 {
-    if (_sd_owned && _sd_card_handle != nullptr) {
-        esp_vfs_fat_sdcard_unmount(TRACK_DIR, static_cast<sdmmc_card_t*>(_sd_card_handle));
-        _sd_card_handle = nullptr;
-        _sd_owned       = false;
-    }
+    _sd_lease   = {};
     _sd_mounted = false;
 }
 
@@ -365,19 +337,26 @@ void MusicEngine::scan_tracks()
 
 void MusicEngine::load_prefs()
 {
-    Settings s(NVS_NS, false);
-    int v      = std::clamp<int>(s.GetInt("volume", 60), 10, 100);
-    _volume    = v;
-    _track_idx = std::max<int>(0, s.GetInt("last_idx", 0));
-    _radio_idx = std::max<int>(0, s.GetInt("radio_idx", 0));
+    auto& nvs     = hal::config::SafeNvs::instance();
+    const auto mc = hal::config::ConfigRegistry::instance().loadMusicConfig();
+    int32_t v     = 60;
+    nvs.getInt(NVS_NS, "volume", v, 60);
+    _volume = std::clamp<int>(v, 10, 100);
+    int32_t tmp = 0;
+    nvs.getInt(NVS_NS, "last_idx", tmp, 0);
+    _track_idx = std::max<int>(0, tmp);
+    nvs.getInt(NVS_NS, "radio_idx", tmp, 0);
+    _radio_idx = std::max<int>(0, tmp);
+    _repeat    = (mc.loopMode != 0);
+    _shuffle   = mc.shuffle;
 }
 
 void MusicEngine::save_prefs()
 {
-    Settings s(NVS_NS, true);
-    s.SetInt("volume", _volume);
-    s.SetInt("last_idx", _track_idx);
-    s.SetInt("radio_idx", _radio_idx);
+    auto& nvs = hal::config::SafeNvs::instance();
+    nvs.setInt(NVS_NS, "volume", _volume);
+    nvs.setInt(NVS_NS, "last_idx", _track_idx);
+    nvs.setInt(NVS_NS, "radio_idx", _radio_idx);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -428,7 +407,8 @@ MusicEngine::AudioProbe MusicEngine::probe_wav(const std::string& path)
     }
     std::fclose(f);
 
-    if (info.byte_rate > 0 && info.data_size > 0 && info.format_tag == 1 && info.channels >= 1) {
+    if (info.byte_rate > 0 && info.data_size > 0 && info.format_tag == 1 && info.channels >= 1 && info.channels <= 2 &&
+        (info.bits == 8 || info.bits == 16)) {
         info.duration_ms = static_cast<uint32_t>((static_cast<uint64_t>(info.data_size) * 1000ULL) / info.byte_rate);
         info.valid       = true;
     }
@@ -539,7 +519,7 @@ std::string MusicEngine::play(const std::string& query)
 {
     std::lock_guard<std::mutex> lk(_mtx);
     if (_tracks.empty()) {
-        if (_wifi_svc && !_wifi_svc->get_stations().empty() && start_radio_locked(_radio_idx)) {
+        if (start_radio_locked(_radio_idx)) {
             return "No SD tracks found, playing radio: " + _now_playing;
         }
         return "No music tracks found on microSD card";
@@ -748,24 +728,6 @@ std::string MusicEngine::nowPlayingInfo() const
            (_shuffle.load() ? ", shuffle ON" : "") + (_repeat.load() ? ", repeat ON" : "") + ")";
 }
 
-std::string MusicEngine::setVolume(int vol)
-{
-    vol     = std::clamp(vol, 10, 100);
-    _volume = vol;
-    GetHAL().setSpeakerVolume(static_cast<uint8_t>(vol), false);
-    save_prefs();
-    return "Volume set to " + std::to_string(vol) + "%";
-}
-
-std::string MusicEngine::changeVolume(int delta)
-{
-    int cur = static_cast<int>(GetHAL().getSpeakerVolume());
-    if (cur <= 0) {
-        cur = _volume;
-    }
-    return setVolume(cur + delta);
-}
-
 std::string MusicEngine::listStations() const
 {
     std::vector<MusicWifiService::RadioStation> stations;
@@ -792,7 +754,7 @@ std::string MusicEngine::listStations() const
 std::string MusicEngine::listSummary() const
 {
     std::lock_guard<std::mutex> lk(_mtx);
-    int st_n = _wifi_svc ? _wifi_svc->station_count() : 0;
+    int st_n = _wifi_svc ? _wifi_svc->station_count() : 5;
     return "SD tracks: " + std::to_string(_tracks.size()) + ", Radio stations: " + std::to_string(st_n);
 }
 

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <apps/app_music_player/music_wifi_service.h>
+#include <hal/storage/sd_storage_service.h>
 #include <esp_heap_caps.h>
 
 #include <atomic>
@@ -61,8 +62,6 @@ public:
     std::string setShuffle(bool enabled);
     std::string setRepeat(bool enabled);
     std::string nowPlayingInfo() const;
-    std::string setVolume(int vol);
-    std::string changeVolume(int delta);
     std::string listStations() const;
     std::string listSummary() const;
 
@@ -145,8 +144,7 @@ private:
     int _radio_idx        = 0;
     int _volume           = 60;
     bool _sd_mounted      = false;
-    bool _sd_owned        = false;
-    void* _sd_card_handle = nullptr;
+    hal::storage::SdStorageService::ScopedMount _sd_lease;
 
     std::unique_ptr<MusicWifiService> _wifi_svc;
 

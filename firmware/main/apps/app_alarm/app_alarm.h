@@ -7,6 +7,7 @@
 
 #include "alarm_service.h"
 
+#include <hal/storage/sd_storage_service.h>
 #include <lvgl.h>
 #include <mooncake.h>
 
@@ -97,6 +98,8 @@ private:
 
     // Ringing state
     int _ring_alarm_idx        = -1;
+    bool _ring_is_test         = false;
+    bool _list_dirty           = false;
     AlarmItem _ring_item;
     uint32_t _ring_start_ms    = 0;
     uint32_t _ring_next_move   = 0;
@@ -106,6 +109,7 @@ private:
     // Nightstand dim mode
     bool _night_mode           = false;
     uint8_t _saved_brightness  = 80;
+    int _saved_volume          = -1;
     uint32_t _night_entered_ms = 0;
 
     // Timer & Stopwatch state
@@ -133,13 +137,15 @@ private:
     std::string _audio_mp3_path;
 
     // SD card
-    void* _sd_card_handle      = nullptr;
+    hal::storage::SdStorageService::ScopedMount _sd_lease;
     bool _sd_mounted           = false;
     bool _sd_scan_req          = false;
     std::vector<std::string> _sd_mp3_paths;
 
     // NTP background sync
     std::atomic<bool> _ntp_busy{false};
+    std::atomic<bool> _ntp_abort{false};
+    std::atomic<bool> _ntp_exited{true};
     mutable std::mutex _sync_mtx;
     std::string _sync_status;
 

@@ -335,6 +335,16 @@ void AppSpeaker::onRunning()
 {
     uint32_t now = GetHAL().millis();
 
+    int pm = _pending_mode.exchange(-1);
+    if (pm >= 0) {
+        switch_input_mode(static_cast<InputMode>(pm));
+    }
+
+    int hal_vol = static_cast<int>(GetHAL().getSpeakerVolume());
+    if (hal_vol != _volume) {
+        _volume = hal_vol;
+    }
+
     process_remote_cmds();
 
     bool active = (_last_sound_ms.load() != 0) && ((now - _last_sound_ms.load()) < kActiveTimeoutMs) && !_muted;
@@ -684,7 +694,7 @@ void AppSpeaker::toggle_lights()
 void AppSpeaker::move_home(int speed)
 {
     auto& motion = GetStackChan().motion();
-    int pitch    = static_cast<int>(std::lround((static_cast<float>(_y_home_deg) / 90.0f) * 900.0f));
+    int pitch    = (45 - _y_home_deg) * 10;
     motion.moveWithSpeed(0, pitch, speed);
 }
 
@@ -721,21 +731,27 @@ void AppSpeaker::update_robot_dance(uint32_t now, bool active, float level)
         _sway_side     = -_sway_side;
         int amp_x      = static_cast<int>(40 + level * 70);  // 4..11 deg
         int amp_y      = static_cast<int>(25 + level * 65);  // 2.5..9 deg
-        int base_pitch = static_cast<int>(std::lround((static_cast<float>(_y_home_deg) / 90.0f) * 900.0f));
+        int base_pitch = (45 - _y_home_deg) * 10;
         int yaw        = _sway_side * amp_x;
-        int pitch      = std::clamp(base_pitch + ((_sway_side > 0) ? amp_y : -amp_y / 2), 0, 900);
+        int pitch      = std::clamp(base_pitch + ((_sway_side > 0) ? amp_y : -amp_y / 2), -450, 450);
         GetStackChan().motion().moveWithSpeed(yaw, pitch, 420);
     }
 }
 
 std::string AppSpeaker::build_status_json() const
 {
+    const int pv          = _pending_vol.load();
+    const int eff_vol     = (pv >= 0) ? pv : _volume;
+    const bool eff_muted  = _pending_toggle_mute.load() ? !_muted : _muted;
+    const bool eff_move   = _pending_toggle_move.load() ? !_robot_move : _robot_move;
+    const bool eff_lights = _pending_toggle_lights.load() ? !_lights_on : _lights_on;
+
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "mode", _input_mode == InputMode::Wifi ? "wifi" : "usb");
-    cJSON_AddNumberToObject(root, "vol", _volume);
-    cJSON_AddBoolToObject(root, "muted", _muted);
-    cJSON_AddBoolToObject(root, "move", _robot_move);
-    cJSON_AddBoolToObject(root, "lights", _lights_on);
+    cJSON_AddNumberToObject(root, "vol", eff_vol);
+    cJSON_AddBoolToObject(root, "muted", eff_muted);
+    cJSON_AddBoolToObject(root, "move", eff_move);
+    cJSON_AddBoolToObject(root, "lights", eff_lights);
     char* s = cJSON_PrintUnformatted(root);
     std::string out(s ? s : "{}");
     if (s) {
@@ -802,7 +818,7 @@ void AppSpeaker::build_ui()
         _btn_mode_wifi,
         [](lv_event_t* e) {
             auto* self = static_cast<AppSpeaker*>(lv_event_get_user_data(e));
-            self->switch_input_mode(InputMode::Wifi);
+            self->_pending_mode.store(static_cast<int>(InputMode::Wifi));
         },
         LV_EVENT_CLICKED, this);
 
@@ -812,7 +828,7 @@ void AppSpeaker::build_ui()
         _btn_mode_usb,
         [](lv_event_t* e) {
             auto* self = static_cast<AppSpeaker*>(lv_event_get_user_data(e));
-            self->switch_input_mode(InputMode::Usb);
+            self->_pending_mode.store(static_cast<int>(InputMode::Usb));
         },
         LV_EVENT_CLICKED, this);
 

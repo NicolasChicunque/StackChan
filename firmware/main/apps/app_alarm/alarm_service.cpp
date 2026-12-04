@@ -5,9 +5,9 @@
  */
 #include "alarm_service.h"
 
+#include <hal/config/safe_nvs.h>
 #include <hal/hal.h>
 #include <mooncake_log.h>
-#include <settings.h>
 
 #include <cJSON.h>
 #include <freertos/FreeRTOS.h>
@@ -105,6 +105,12 @@ void AlarmService::start(int launcher_page_index, int app_id)
     if (boot_ring >= 0) {
         _pending_ring_idx  = boot_ring;
         _launcher_open_req = true;
+        if (boot_ring != RING_IDX_TIMER) {
+            std::time_t now = std::time(nullptr);
+            if (now >= MIN_VALID_EPOCH) {
+                _last_fire_min = static_cast<int64_t>(now) / 60;
+            }
+        }
         mclog::tagInfo(TAG, "Restored pending ring alarm #{} after warm reboot", boot_ring);
     }
 
@@ -114,19 +120,31 @@ void AlarmService::start(int launcher_page_index, int app_id)
 
 void AlarmService::load_from_nvs_locked()
 {
-    Settings s(NVS_NS, false);
-    _snooze_min       = std::clamp<int>(s.GetInt(KEY_SNOOZE_MIN, 5), 1, 30);
-    _volume           = std::clamp<int>(s.GetInt(KEY_VOLUME, 80), 30, 100);
-    _snooze_alarm_idx = s.GetInt(KEY_SNOOZE_IDX, -1);
+    auto& nvs         = hal::config::SafeNvs::instance();
+    int32_t tmp       = 5;
+    nvs.getInt(NVS_NS, KEY_SNOOZE_MIN, tmp, 5);
+    _snooze_min = std::clamp<int>(tmp, 1, 30);
 
-    std::string snooze_str = s.GetString(KEY_SNOOZE_AT, "0");
-    _snooze_until          = std::strtoll(snooze_str.c_str(), nullptr, 10);
+    nvs.getInt(NVS_NS, KEY_VOLUME, tmp, 80);
+    _volume = std::clamp<int>(tmp, 30, 100);
 
-    _timer_preset_sec      = static_cast<uint32_t>(std::clamp<int>(s.GetInt(KEY_TIMER_PRE, 300), 10, 7200));
-    _timer_rem_sec         = static_cast<uint32_t>(std::clamp<int>(s.GetInt(KEY_TIMER_REM, static_cast<int>(_timer_preset_sec)), 0, 7200));
-    std::string tend_str   = s.GetString(KEY_TIMER_END, "0");
-    _timer_end_epoch       = std::strtoll(tend_str.c_str(), nullptr, 10);
-    time_t now_t           = std::time(nullptr);
+    nvs.getInt(NVS_NS, KEY_SNOOZE_IDX, tmp, -1);
+    _snooze_alarm_idx = tmp;
+
+    std::string snooze_str;
+    nvs.getString(NVS_NS, KEY_SNOOZE_AT, snooze_str, "0");
+    _snooze_until = std::strtoll(snooze_str.c_str(), nullptr, 10);
+
+    nvs.getInt(NVS_NS, KEY_TIMER_PRE, tmp, 300);
+    _timer_preset_sec = static_cast<uint32_t>(std::clamp<int>(tmp, 10, 7200));
+
+    nvs.getInt(NVS_NS, KEY_TIMER_REM, tmp, static_cast<int>(_timer_preset_sec));
+    _timer_rem_sec = static_cast<uint32_t>(std::clamp<int>(tmp, 0, 7200));
+
+    std::string tend_str;
+    nvs.getString(NVS_NS, KEY_TIMER_END, tend_str, "0");
+    _timer_end_epoch = std::strtoll(tend_str.c_str(), nullptr, 10);
+    time_t now_t     = std::time(nullptr);
     if (_timer_end_epoch > 0 && now_t >= MIN_VALID_EPOCH) {
         if (static_cast<int64_t>(now_t) < _timer_end_epoch) {
             _timer_running   = true;
@@ -143,7 +161,8 @@ void AlarmService::load_from_nvs_locked()
     }
 
     _alarms.clear();
-    std::string raw = s.GetString(KEY_ALARMS_JSON, "");
+    std::string raw;
+    nvs.getString(NVS_NS, KEY_ALARMS_JSON, raw, "");
     if (!raw.empty()) {
         cJSON* arr = cJSON_Parse(raw.c_str());
         if (cJSON_IsArray(arr)) {
@@ -211,8 +230,7 @@ void AlarmService::save_to_nvs_locked()
     }
     char* s = cJSON_PrintUnformatted(arr);
     if (s) {
-        Settings nvs(NVS_NS, true);
-        nvs.SetString(KEY_ALARMS_JSON, s);
+        hal::config::SafeNvs::instance().setString(NVS_NS, KEY_ALARMS_JSON, s);
         cJSON_free(s);
     }
     cJSON_Delete(arr);
@@ -220,32 +238,31 @@ void AlarmService::save_to_nvs_locked()
 
 void AlarmService::save_snooze_locked()
 {
-    Settings nvs(NVS_NS, true);
-    nvs.SetString(KEY_SNOOZE_AT, std::to_string(_snooze_until));
-    nvs.SetInt(KEY_SNOOZE_IDX, _snooze_alarm_idx);
+    auto& nvs = hal::config::SafeNvs::instance();
+    nvs.setString(NVS_NS, KEY_SNOOZE_AT, std::to_string(_snooze_until));
+    nvs.setInt(NVS_NS, KEY_SNOOZE_IDX, _snooze_alarm_idx);
 }
 
 void AlarmService::save_timer_locked()
 {
-    Settings nvs(NVS_NS, true);
-    nvs.SetString(KEY_TIMER_END, std::to_string(_timer_end_epoch));
-    nvs.SetInt(KEY_TIMER_REM, static_cast<int>(_timer_rem_sec));
-    nvs.SetInt(KEY_TIMER_PRE, static_cast<int>(_timer_preset_sec));
+    auto& nvs = hal::config::SafeNvs::instance();
+    nvs.setString(NVS_NS, KEY_TIMER_END, std::to_string(_timer_end_epoch));
+    nvs.setInt(NVS_NS, KEY_TIMER_REM, static_cast<int>(_timer_rem_sec));
+    nvs.setInt(NVS_NS, KEY_TIMER_PRE, static_cast<int>(_timer_preset_sec));
 }
 
 void AlarmService::save_boot_ring_nvs(int alarm_idx)
 {
-    Settings nvs(NVS_NS, true);
-    nvs.SetInt(KEY_BOOT_RING, alarm_idx);
+    hal::config::SafeNvs::instance().setInt(NVS_NS, KEY_BOOT_RING, alarm_idx);
 }
 
 int AlarmService::consume_boot_ring_nvs()
 {
-    Settings nvs(NVS_NS, false);
-    int idx = nvs.GetInt(KEY_BOOT_RING, -1);
+    auto& nvs   = hal::config::SafeNvs::instance();
+    int32_t idx = -1;
+    nvs.getInt(NVS_NS, KEY_BOOT_RING, idx, -1);
     if (idx >= 0) {
-        Settings nw(NVS_NS, true);
-        nw.SetInt(KEY_BOOT_RING, -1);
+        nvs.setInt(NVS_NS, KEY_BOOT_RING, -1);
     }
     return idx;
 }
@@ -279,8 +296,7 @@ void AlarmService::setSnoozeMin(int minutes)
 {
     std::lock_guard<std::mutex> lk(_mtx);
     _snooze_min = std::clamp<int>(minutes, 1, 30);
-    Settings nvs(NVS_NS, true);
-    nvs.SetInt(KEY_SNOOZE_MIN, _snooze_min);
+    hal::config::SafeNvs::instance().setInt(NVS_NS, KEY_SNOOZE_MIN, _snooze_min);
 }
 
 int AlarmService::getVolume() const
@@ -293,8 +309,7 @@ void AlarmService::setVolume(int vol)
 {
     std::lock_guard<std::mutex> lk(_mtx);
     _volume = std::clamp<int>(vol, 30, 100);
-    Settings nvs(NVS_NS, true);
-    nvs.SetInt(KEY_VOLUME, _volume);
+    hal::config::SafeNvs::instance().setInt(NVS_NS, KEY_VOLUME, _volume);
 }
 
 void AlarmService::scheduleSnooze(int alarm_idx)
@@ -586,6 +601,6 @@ void AlarmService::bg_task_loop()
         // persist ring request and perform clean warm reboot straight into AppAlarm.
         save_boot_ring_nvs(trigger_idx);
         vTaskDelay(pdMS_TO_TICKS(80));
-        GetHAL().requestWarmReboot(_launcher_page_idx.load());
+        GetHAL().requestWarmRebootByName("ALARM");
     }
 }

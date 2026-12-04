@@ -11,17 +11,15 @@
 #include <board.h>
 #include <hal/board/config.h>
 #include <hal/hal.h>
+#include <hal/storage/sd_storage_service.h>
 #include <mooncake_log.h>
 #include <stackchan/avatar/skins/default/default.h>
 #include <stackchan/stackchan.h>
 #include <wifi_manager.h>
 
-#include <driver/sdspi_host.h>
 #include <esp_heap_caps.h>
-#include <esp_vfs_fat.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <sdmmc_cmd.h>
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_NO_SIMD
 #include "../app_music_player/minimp3.h"
@@ -128,6 +126,11 @@ AppAlarm::AppAlarm()
 
 AppAlarm::~AppAlarm()
 {
+    _ntp_abort = true;
+    for (int i = 0; i < 60 && !_ntp_exited.load(); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+
     stop_audio();
     unmount_sd();
 }
@@ -263,6 +266,14 @@ void AppAlarm::onRunning()
                 refresh_timer_ui(now);
             }
         }
+        if (_list_dirty) {
+            _list_dirty = false;
+            rebuild_list_rows();
+        }
+        if (_audio_exited.load() && !_audio_running.load() && _saved_volume >= 0) {
+            GetHAL().setSpeakerVolume(static_cast<uint8_t>(_saved_volume), false);
+            _saved_volume = -1;
+        }
         if (now - _last_ui_tick >= 250) {
             _last_ui_tick = now;
             if (_screen == Screen::Clock) {
@@ -293,6 +304,11 @@ void AppAlarm::onClose()
         _imu_conn = -1;
     }
 
+    _ntp_abort = true;
+    for (int i = 0; i < 60 && !_ntp_exited.load(); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+
     stop_audio();
     unmount_sd();
 
@@ -310,7 +326,7 @@ void AppAlarm::onClose()
         destroy_ui();
     }
 
-    GetHAL().requestWarmReboot(AlarmService::instance().launcherPageIndex());
+    GetHAL().requestWarmRebootByName("ALARM");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -321,6 +337,7 @@ void AppAlarm::begin_ringing(int alarm_idx)
 {
     _alarms = AlarmService::instance().getAlarms();
     _ring_alarm_idx = alarm_idx;
+    _ring_is_test   = false;
     if (alarm_idx >= 0 && static_cast<size_t>(alarm_idx) < _alarms.size()) {
         _ring_item = _alarms[static_cast<size_t>(alarm_idx)];
     } else {
@@ -350,11 +367,14 @@ void AppAlarm::begin_ringing(int alarm_idx)
 void AppAlarm::action_snooze()
 {
     stop_audio();
-    if (_ring_alarm_idx == AlarmService::RING_IDX_TIMER) {
-        AlarmService::instance().startTimer(60);
-    } else {
-        AlarmService::instance().scheduleSnooze(_ring_alarm_idx);
+    if (!_ring_is_test) {
+        if (_ring_alarm_idx == AlarmService::RING_IDX_TIMER) {
+            AlarmService::instance().startTimer(60);
+        } else {
+            AlarmService::instance().scheduleSnooze(_ring_alarm_idx);
+        }
     }
+    _ring_is_test = false;
     GetHAL().setBackLightBrightness(_saved_brightness, false);
     GetHAL().showRgbColor(0, 28, 48);
     GetStackChan().motion().moveWithSpeed(deg_to_yaw(0), deg_to_pitch(Y_HOME_DEG), 500);
@@ -539,6 +559,9 @@ void AppAlarm::start_audio(uint8_t tone, const std::string& mp3_path, bool previ
             codec->EnableOutput(true);
         }
     }
+    if (_saved_volume < 0) {
+        _saved_volume = static_cast<int>(GetHAL().getSpeakerVolume());
+    }
     int init_vol = preview_only ? std::clamp(_target_vol.load(), 35, 100) : 35;
     GetHAL().setSpeakerVolume(static_cast<uint8_t>(init_vol), false);
 
@@ -561,6 +584,10 @@ void AppAlarm::start_audio(uint8_t tone, const std::string& mp3_path, bool previ
 void AppAlarm::stop_audio()
 {
     if (!_audio_running.load() && _audio_exited.load()) {
+        if (_saved_volume >= 0) {
+            GetHAL().setSpeakerVolume(static_cast<uint8_t>(_saved_volume), false);
+            _saved_volume = -1;
+        }
         return;
     }
     _audio_abort   = true;
@@ -569,6 +596,10 @@ void AppAlarm::stop_audio()
         vTaskDelay(pdMS_TO_TICKS(15));
     }
     _audio_rms = 0;
+    if (_saved_volume >= 0) {
+        GetHAL().setSpeakerVolume(static_cast<uint8_t>(_saved_volume), false);
+        _saved_volume = -1;
+    }
 }
 
 void AppAlarm::audio_task_entry(void* arg)
@@ -813,42 +844,17 @@ bool AppAlarm::play_sd_mp3_loop(const std::string& path, bool preview_only)
 
 bool AppAlarm::mount_sd()
 {
-    struct stat st = {};
-    if (stat(SD_MOUNT_POINT, &st) == 0) {
-        _sd_mounted = true;
+    if (_sd_mounted && _sd_lease.ok()) {
         return true;
     }
-
-    esp_vfs_fat_sdmmc_mount_config_t mount_cfg = {};
-    mount_cfg.format_if_mount_failed           = false;
-    mount_cfg.max_files                        = 4;
-    mount_cfg.allocation_unit_size             = 16 * 1024;
-
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot         = SPI3_HOST;
-    host.max_freq_khz = 20000;
-
-    sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_cfg.gpio_cs               = GPIO_NUM_4;
-    slot_cfg.host_id               = SPI3_HOST;
-
-    sdmmc_card_t* card = nullptr;
-    if (esp_vfs_fat_sdspi_mount(SD_MOUNT_POINT, &host, &slot_cfg, &mount_cfg, &card) != ESP_OK) {
-        _sd_mounted     = false;
-        _sd_card_handle = nullptr;
-        return false;
-    }
-    _sd_card_handle = card;
-    _sd_mounted     = true;
-    return true;
+    _sd_lease   = hal::storage::SdStorageService::instance().acquireMount(20000, 2000);
+    _sd_mounted = _sd_lease.ok();
+    return _sd_mounted;
 }
 
 void AppAlarm::unmount_sd()
 {
-    if (_sd_card_handle) {
-        esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, static_cast<sdmmc_card_t*>(_sd_card_handle));
-        _sd_card_handle = nullptr;
-    }
+    _sd_lease   = {};
     _sd_mounted = false;
 }
 
@@ -908,8 +914,14 @@ void AppAlarm::start_ntp_sync()
     if (_ntp_busy.exchange(true)) {
         return;
     }
+    _ntp_abort  = false;
+    _ntp_exited = false;
     set_sync_text("Connecting Wi-Fi...");
-    xTaskCreatePinnedToCore(ntp_task_entry, "alarm_ntp", 4096, this, 3, nullptr, 0);
+    if (xTaskCreatePinnedToCore(ntp_task_entry, "alarm_ntp", 4096, this, 3, nullptr, 0) != pdPASS) {
+        _ntp_exited = true;
+        _ntp_busy   = false;
+        set_sync_text("NTP task failed");
+    }
 }
 
 void AppAlarm::ntp_task_entry(void* arg)
@@ -921,23 +933,34 @@ void AppAlarm::ntp_task_entry(void* arg)
 void AppAlarm::ntp_task_loop()
 {
     auto& wifi = WifiManager::GetInstance();
-    if (!wifi.IsConnected()) {
+    if (!wifi.IsConnected() && !_ntp_abort.load()) {
         GetHAL().startNetwork([](std::string_view) {});
-        for (int i = 0; i < 40 && !wifi.IsConnected(); ++i) {
+        for (int i = 0; i < 40 && !wifi.IsConnected() && !_ntp_abort.load(); ++i) {
             vTaskDelay(pdMS_TO_TICKS(250));
         }
     }
+    if (_ntp_abort.load()) {
+        _ntp_busy   = false;
+        _ntp_exited = true;
+        return;
+    }
     if (!wifi.IsConnected()) {
         set_sync_text("No Wi-Fi (check SETUP)");
-        _ntp_busy = false;
+        _ntp_busy   = false;
+        _ntp_exited = true;
         return;
     }
     set_sync_text("Syncing NTP time...");
     GetHAL().startSntp();
-    vTaskDelay(pdMS_TO_TICKS(2500));
-    GetHAL().syncSystemTimeToRtc();
-    set_sync_text("Time synced via NTP");
-    _ntp_busy = false;
+    for (int i = 0; i < 25 && !_ntp_abort.load(); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (!_ntp_abort.load()) {
+        GetHAL().syncSystemTimeToRtc();
+        set_sync_text("Time synced via NTP");
+    }
+    _ntp_busy   = false;
+    _ntp_exited = true;
 }
 
 void AppAlarm::set_sync_text(const std::string& msg)
@@ -1642,7 +1665,9 @@ void AppAlarm::build_ui()
     lv_obj_add_event_cb(
         btn_demo,
         [](lv_event_t* e) {
-            static_cast<AppAlarm*>(lv_event_get_user_data(e))->begin_ringing(0);
+            auto* self = static_cast<AppAlarm*>(lv_event_get_user_data(e));
+            self->begin_ringing(0);
+            self->_ring_is_test = true;
         },
         LV_EVENT_CLICKED, this);
 
@@ -1844,7 +1869,7 @@ void AppAlarm::rebuild_list_rows()
                 if (idx >= 0 && static_cast<size_t>(idx) < self->_alarms.size()) {
                     self->_alarms[static_cast<size_t>(idx)].enabled = !self->_alarms[static_cast<size_t>(idx)].enabled;
                     AlarmService::instance().setAlarms(self->_alarms);
-                    self->rebuild_list_rows();
+                    self->_list_dirty = true;
                 }
             },
             LV_EVENT_CLICKED, this);

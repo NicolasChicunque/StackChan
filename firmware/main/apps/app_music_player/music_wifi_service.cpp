@@ -5,7 +5,9 @@
  */
 #include "music_wifi_service.h"
 
+#include <hal/config/config_registry.h>
 #include <hal/hal.h>
+#include <hal/storage/sd_storage_service.h>
 #include <mooncake_log.h>
 #include <wifi_manager.h>
 
@@ -26,17 +28,17 @@
 
 namespace {
 
-constexpr const char* TAG             = "MUSIC_WIFI";
-constexpr const char* RADIO_FILE_PATH = "/sd/radio.txt";
-constexpr size_t RADIO_RING_BYTES     = 96 * 1024;
-constexpr size_t UPLOAD_CHUNK_BYTES   = 4096;
+constexpr const char* TAG                 = "MUSIC_WIFI";
+constexpr const char* RADIO_EXT_FILE_PATH = "/sd/config/radio_ext.txt";
+constexpr size_t RADIO_RING_BYTES         = 96 * 1024;
+constexpr size_t UPLOAD_CHUNK_BYTES       = 4096;
 
 struct DefaultStation {
     const char* name;
     const char* url;
 };
 
-// Built-in MP3 / AAC streams (plus any custom stations added to /sd/radio.txt)
+// Built-in MP3 / AAC streams (plus custom stations saved in NVS or optional /sd/config/radio_ext.txt)
 constexpr DefaultStation DEFAULT_STATIONS[] = {
     {"El Sol",          "http://mdstrm.com/audio/632c9b89aa9ace684913b815/icecast.audio"},
     {"Olimpica Stereo", "http://playerservices.streamtheworld.com/api/livestream-redirect/OLP_BOGOTA.mp3"},
@@ -71,14 +73,16 @@ bool read_req_body(httpd_req_t* req, std::string& out, size_t max_bytes = 2048)
     }
     out.resize(static_cast<size_t>(req->content_len));
     size_t received = 0;
+    int timeouts    = 0;
     while (received < out.size()) {
         int r = httpd_req_recv(req, out.data() + received, out.size() - received);
         if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= 3) {
                 continue;
             }
             return false;
         }
+        timeouts = 0;
         received += static_cast<size_t>(r);
     }
     return true;
@@ -209,7 +213,7 @@ input[type=text],input[type=url],input[type=search]{width:100%;padding:10px 12px
 
 <div id="panRad" class="card panel">
   <div id="radioList" class="list" style="margin-bottom:14px"></div>
-  <div style="font-size:12px;color:var(--dim);margin-bottom:6px">Add Custom MP3 / AAC Stream (saved to /sd/radio.txt)</div>
+  <div style="font-size:12px;color:var(--dim);margin-bottom:6px">Add Custom MP3 / AAC Stream (saved to NVS)</div>
   <input id="rName" type="text" placeholder="Station name (e.g. El Sol)">
   <input id="rUrl" type="url" placeholder="http://... (direct MP3 or AAC stream URL)">
   <button class="btn-full" onclick="addRadio()">Add Station</button>
@@ -502,12 +506,11 @@ void MusicWifiService::shutdown()
     _want_web_start  = false;
     _running         = false;
 
-    stop_web_server();
-
     for (int i = 0; i < 150 && !_worker_exited.load(); ++i) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 
+    stop_web_server();
     _radio_ring.release();
 }
 
@@ -522,9 +525,14 @@ void MusicWifiService::request_web_start()
 
 void MusicWifiService::stop_web_server()
 {
-    if (_httpd) {
-        httpd_stop(static_cast<httpd_handle_t>(_httpd));
+    void* srv = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(_state_mtx);
+        srv    = _httpd;
         _httpd = nullptr;
+    }
+    if (srv) {
+        httpd_stop(static_cast<httpd_handle_t>(srv));
     }
     _web_running = false;
 }
@@ -643,31 +651,40 @@ void MusicWifiService::load_stations(bool sd_mounted)
         list.push_back({ds.name, ds.url});
     }
 
-    if (sd_mounted) {
-        static constexpr const char* kRadioPaths[] = {"/sd/config/radio.txt", RADIO_FILE_PATH};
-        for (const char* path : kRadioPaths) {
-            FILE* f = std::fopen(path, "r");
-            if (!f) {
-                continue;
+    auto append_station_unique = [&](const std::string& name, const std::string& url) {
+        if (name.empty() || (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)) {
+            return;
+        }
+        for (const auto& existing : list) {
+            if (existing.url == url) {
+                return;
             }
-            char line[320];
-            while (std::fgets(line, sizeof(line), f)) {
-                std::string s = trim_str(line);
-                if (s.empty() || s[0] == '#') {
-                    continue;
-                }
+        }
+        list.push_back({name, url});
+    };
+
+    // 1. Primary custom stations stored in NVS (<= 8 entries)
+    const auto mc = hal::config::ConfigRegistry::instance().loadMusicConfig();
+    for (const auto& entry : mc.stations) {
+        auto sep = entry.find('|');
+        if (sep == std::string::npos) {
+            continue;
+        }
+        append_station_unique(trim_str(entry.substr(0, sep)), trim_str(entry.substr(sep + 1)));
+    }
+
+    // 2. Optional overflow list on microSD (/sd/config/radio_ext.txt; legacy radio.txt is manual-import only)
+    if (sd_mounted) {
+        std::vector<std::string> ext_lines;
+        if (hal::storage::SdStorageService::instance().readLines(RADIO_EXT_FILE_PATH, ext_lines, 32) ==
+            hal::storage::MountResult::Ok) {
+            for (const auto& s : ext_lines) {
                 auto sep = s.find('|');
                 if (sep == std::string::npos) {
                     continue;
                 }
-                std::string name = trim_str(s.substr(0, sep));
-                std::string url  = trim_str(s.substr(sep + 1));
-                if (!name.empty() && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0)) {
-                    list.push_back({name, url});
-                }
+                append_station_unique(trim_str(s.substr(0, sep)), trim_str(s.substr(sep + 1)));
             }
-            std::fclose(f);
-            break;
         }
     }
 
@@ -694,16 +711,54 @@ bool MusicWifiService::add_station(const std::string& raw_name, const std::strin
         }
     }
 
-    {
-        std::lock_guard<std::mutex> lk(_state_mtx);
-        _stations.push_back({name, url});
+    bool saved   = false;
+    auto& reg    = hal::config::ConfigRegistry::instance();
+    auto mc      = reg.loadMusicConfig();
+    const std::string line = name + "|" + url;
+    if (mc.stations.size() < hal::config::kMaxRadioStations) {
+        bool dup = false;
+        for (const auto& s : mc.stations) {
+            if (s == line) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            mc.stations.push_back(line);
+        }
+        std::string err;
+        saved = reg.saveMusicConfig(mc, err);
+        if (!saved) {
+            mclog::tagWarn(TAG, "NVS station save failed ({}), trying SD overflow", err);
+        }
     }
 
-    if (sd_mounted) {
-        FILE* f = std::fopen(RADIO_FILE_PATH, "a");
-        if (f) {
-            std::fprintf(f, "%s|%s\n", name.c_str(), url.c_str());
-            std::fclose(f);
+    if (!saved && sd_mounted) {
+        std::string existing;
+        hal::storage::SdStorageService::instance().readTextFile(RADIO_EXT_FILE_PATH, existing);
+        if (!existing.empty() && existing.back() != '\n') {
+            existing.push_back('\n');
+        }
+        existing += line + "\n";
+        saved = (hal::storage::SdStorageService::instance().writeTextFileAtomic(RADIO_EXT_FILE_PATH, existing) ==
+                 hal::storage::MountResult::Ok);
+    }
+
+    if (!saved) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(_state_mtx);
+        bool exists = false;
+        for (const auto& st : _stations) {
+            if (st.url == url) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            _stations.push_back({name, url});
         }
     }
     return true;
@@ -1087,7 +1142,7 @@ int MusicWifiService::handle_radio_post(httpd_req* req)
 
     bool ok = self->add_station(name, url, is_sd_present());
     if (!ok) {
-        send_json(req, "{\"ok\":false,\"err\":\"URL must start with http:// or https://\"}", "400 Bad Request");
+        send_json(req, "{\"ok\":false,\"err\":\"Invalid http(s) URL or station storage full\"}", "400 Bad Request");
         return ESP_OK;
     }
 
@@ -1168,22 +1223,25 @@ int MusicWifiService::handle_upload(httpd_req* req)
     bool ok               = (f != nullptr);
 
     size_t remaining = static_cast<size_t>(req->content_len);
-    while (ok && remaining > 0) {
+    int timeouts     = 0;
+    while (ok && remaining > 0 && self->_running.load()) {
         size_t to_read = std::min(remaining, UPLOAD_CHUNK_BYTES);
         int r          = httpd_req_recv(req, reinterpret_cast<char*>(buf), to_read);
         if (r > 0) {
+            timeouts = 0;
             if (std::fwrite(buf, 1, static_cast<size_t>(r), f) != static_cast<size_t>(r)) {
                 ok = false;
                 break;
             }
             remaining -= static_cast<size_t>(r);
-        } else if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+        } else if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= 3) {
             continue;
         } else {
             ok = false;
             break;
         }
     }
+    if (remaining > 0) ok = false;
 
     if (f) {
         std::fclose(f);

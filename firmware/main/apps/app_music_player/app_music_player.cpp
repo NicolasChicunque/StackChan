@@ -9,8 +9,11 @@
 #define MINIMP3_NO_SIMD
 #include "minimp3.h"
 
+#include <hal/config/config_registry.h>
+#include <hal/config/safe_nvs.h>
 #include <hal/hal.h>
 #include <hal/board/config.h>
+#include <hal/storage/sd_storage_service.h>
 #include <mooncake.h>
 #include <mooncake_log.h>
 #include <stackchan/stackchan.h>
@@ -19,15 +22,10 @@
 #include <assets/assets.h>
 #include <board.h>
 #include <audio/audio_codec.h>
-#include <settings.h>
 
 #include <cJSON.h>
 #include <esp_aac_dec.h>
 #include <esp_heap_caps.h>
-#include <esp_vfs_fat.h>
-#include <sdmmc_cmd.h>
-#include <driver/sdspi_host.h>
-#include <driver/spi_common.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -55,7 +53,6 @@ constexpr const char* TRACK_DIR  = "/sd";
 // NVS keys (single namespace for all player preferences and last track)
 constexpr const char* NVS_NS         = "music_player";
 constexpr const char* KEY_Y_HOME     = "y_home";
-constexpr const char* KEY_VOLUME     = "volume";
 constexpr const char* KEY_LOOP_MODE  = "loop_mode";
 constexpr const char* KEY_SHUFFLE    = "shuffle";
 constexpr const char* KEY_LIGHTS     = "lights";
@@ -243,9 +240,8 @@ void AppMusicPlayer::onOpen()
     _avatar_showing_happy = false;
     _last_qr_url.clear();
 
-    // 1. Load saved preferences and last played track from NVS
+    // 1. Load saved preferences and last played track from NVS (speaker volume stays global via HAL)
     load_saved_prefs();
-    GetHAL().setSpeakerVolume(static_cast<uint8_t>(_volume), false);
 
     // 2. Initialize servos and LEDs
     GetHAL().setServoPowerEnabled(true);
@@ -479,7 +475,7 @@ void AppMusicPlayer::onClose()
 
     unmount_sd();
 
-    GetHAL().requestWarmReboot(6);
+    GetHAL().requestWarmRebootByName("MUSIC");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -488,47 +484,25 @@ void AppMusicPlayer::onClose()
 
 bool AppMusicPlayer::mount_sd()
 {
-    struct stat st = {};
-    if (stat(TRACK_DIR, &st) == 0) {
-        _sd_mounted = true;
+    if (_sd_mounted && _sd_lease.ok()) {
         return true;
     }
 
-    esp_vfs_fat_sdmmc_mount_config_t mount_config = {};
-    mount_config.format_if_mount_failed           = false;
-    mount_config.max_files                        = 5;
-    mount_config.allocation_unit_size             = 16 * 1024;
-
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot         = SPI3_HOST;
-    host.max_freq_khz = 20000;
-
-    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_config.gpio_cs               = GPIO_NUM_4;
-    slot_config.host_id               = SPI3_HOST;
-
-    sdmmc_card_t* card = nullptr;
-    esp_err_t ret      = esp_vfs_fat_sdspi_mount(TRACK_DIR, &host, &slot_config, &mount_config, &card);
-    if (ret != ESP_OK) {
-        mclog::tagWarn(TAG, "SD mount failed on SPI3_HOST: {}", esp_err_to_name(ret));
-        _scan_first_err = esp_err_to_name(ret);
-        _sd_mounted     = false;
-        _sd_card_handle = nullptr;
+    _sd_lease   = hal::storage::SdStorageService::instance().acquireMount(20000, 2000);
+    _sd_mounted = _sd_lease.ok();
+    if (!_sd_mounted) {
+        _scan_first_err = hal::storage::mountResultMessage(_sd_lease.result());
+        mclog::tagWarn(TAG, "SD mount failed: {}", _scan_first_err);
         return false;
     }
 
-    _sd_card_handle = card;
-    _sd_mounted     = true;
     mclog::tagInfo(TAG, "SD mounted at /sd");
     return true;
 }
 
 void AppMusicPlayer::unmount_sd()
 {
-    if (_sd_card_handle != nullptr) {
-        esp_vfs_fat_sdcard_unmount(TRACK_DIR, static_cast<sdmmc_card_t*>(_sd_card_handle));
-        _sd_card_handle = nullptr;
-    }
+    _sd_lease   = {};
     _sd_mounted = false;
 }
 
@@ -739,7 +713,8 @@ AppMusicPlayer::AudioProbeInfo AppMusicPlayer::probe_wav(const std::string& path
 
     std::fclose(f);
 
-    if (info.byte_rate > 0 && info.data_size > 0 && info.format_tag == 1 && info.channels >= 1) {
+    if (info.byte_rate > 0 && info.data_size > 0 && info.format_tag == 1 && info.channels >= 1 && info.channels <= 2 &&
+        (info.bits == 8 || info.bits == 16)) {
         info.duration_ms = static_cast<uint32_t>((static_cast<uint64_t>(info.data_size) * 1000ULL) / info.byte_rate);
         info.valid       = true;
     }
@@ -1857,7 +1832,11 @@ bool AppMusicPlayer::handle_begin_sd_write()
     for (int i = 0; i < 40 && _audio_file_open.load(); ++i) {
         vTaskDelay(pdMS_TO_TICKS(15));
     }
-    return !_audio_file_open.load();
+    if (_audio_file_open.load()) {
+        _sd_upload_active = false;
+        return false;
+    }
+    return true;
 }
 
 void AppMusicPlayer::handle_end_sd_write(bool success, const std::string& filename)
@@ -1876,55 +1855,65 @@ void AppMusicPlayer::handle_end_sd_write(bool success, const std::string& filena
 
 void AppMusicPlayer::load_saved_prefs()
 {
-    Settings settings(NVS_NS, false);
+    auto& nvs     = hal::config::SafeNvs::instance();
+    const auto mc = hal::config::ConfigRegistry::instance().loadMusicConfig();
 
-    int saved_y = settings.GetInt(KEY_Y_HOME, Y_HOME_DEFAULT_DEG);
-    _y_home_deg = std::clamp(saved_y, 0, 90);
+    int32_t saved_y = Y_HOME_DEFAULT_DEG;
+    nvs.getInt(NVS_NS, KEY_Y_HOME, saved_y, Y_HOME_DEFAULT_DEG);
+    _y_home_deg = std::clamp<int>(saved_y, 0, 90);
 
-    int saved_vol = settings.GetInt(KEY_VOLUME, -1);
-    _volume       = (saved_vol >= 0 && saved_vol <= 100) ? saved_vol : GetHAL().getSpeakerVolume();
+    _volume = static_cast<int>(GetHAL().getSpeakerVolume());
 
-    int saved_loop = settings.GetInt(KEY_LOOP_MODE, 0);
-    _loop_mode     = (saved_loop >= 0 && saved_loop <= 2) ? saved_loop : 0;
+    _loop_mode  = std::clamp(mc.loopMode, 0, 2);
+    _shuffle_on = mc.shuffle;
+    _lights_on  = mc.lights;
+    _robot_move = mc.move;
 
-    _shuffle_on = settings.GetBool(KEY_SHUFFLE, false);
-    _lights_on  = settings.GetBool(KEY_LIGHTS, true);
-    _robot_move = settings.GetBool(KEY_MOVE, true);
-
-    _saved_track_idx  = settings.GetInt(KEY_LAST_IDX, 0);
-    _saved_track_path = settings.GetString(KEY_LAST_PATH, "");
-    _saved_radio_mode = settings.GetBool(KEY_RADIO_MODE, false);
-    _saved_radio_idx  = settings.GetInt(KEY_RADIO_IDX, 0);
-    _saved_radio_url  = settings.GetString(KEY_RADIO_URL, "");
+    int32_t tmp = 0;
+    nvs.getInt(NVS_NS, KEY_LAST_IDX, tmp, 0);
+    _saved_track_idx = tmp;
+    nvs.getString(NVS_NS, KEY_LAST_PATH, _saved_track_path, "");
+    bool btmp = false;
+    nvs.getBool(NVS_NS, KEY_RADIO_MODE, btmp, false);
+    _saved_radio_mode = btmp;
+    nvs.getInt(NVS_NS, KEY_RADIO_IDX, tmp, 0);
+    _saved_radio_idx = tmp;
+    nvs.getString(NVS_NS, KEY_RADIO_URL, _saved_radio_url, "");
 }
 
 void AppMusicPlayer::save_settings()
 {
-    Settings settings(NVS_NS, true);
-    settings.SetInt(KEY_VOLUME, _volume);
-    settings.SetInt(KEY_LOOP_MODE, _loop_mode);
-    settings.SetBool(KEY_SHUFFLE, _shuffle_on);
-    settings.SetBool(KEY_LIGHTS, _lights_on);
-    settings.SetBool(KEY_MOVE, _robot_move);
-    settings.SetInt(KEY_Y_HOME, _y_home_deg);
+    auto& reg   = hal::config::ConfigRegistry::instance();
+    auto mc     = reg.loadMusicConfig();
+    mc.loopMode = std::clamp(_loop_mode, 0, 2);
+    mc.shuffle  = _shuffle_on;
+    mc.lights   = _lights_on;
+    mc.move     = _robot_move;
+    std::string err;
+    if (!reg.saveMusicConfig(mc, err)) {
+        mclog::tagWarn(TAG, "Failed saving music config: {}", err);
+    }
+
+    auto& nvs = hal::config::SafeNvs::instance();
+    nvs.setInt(NVS_NS, KEY_Y_HOME, _y_home_deg);
 }
 
 void AppMusicPlayer::save_last_track()
 {
-    Settings settings(NVS_NS, true);
+    auto& nvs           = hal::config::SafeNvs::instance();
     const bool in_radio = _radio_mode.load();
-    settings.SetBool(KEY_RADIO_MODE, in_radio);
-    settings.SetInt(KEY_RADIO_IDX, _radio_index);
+    nvs.setBool(NVS_NS, KEY_RADIO_MODE, in_radio);
+    nvs.setInt(NVS_NS, KEY_RADIO_IDX, _radio_index);
     if (in_radio && _wifi_svc) {
         auto stations = _wifi_svc->get_stations();
         if (_radio_index >= 0 && _radio_index < static_cast<int>(stations.size())) {
-            settings.SetString(KEY_RADIO_URL, stations[_radio_index].url);
+            nvs.setString(NVS_NS, KEY_RADIO_URL, stations[_radio_index].url);
         }
     }
     if (!_tracks.empty() && _index >= 0 && _index < static_cast<int>(_tracks.size())) {
-        settings.SetInt(KEY_LAST_IDX, _index);
+        nvs.setInt(NVS_NS, KEY_LAST_IDX, _index);
         std::string cur_path(_tracks[_index].path.c_str(), _tracks[_index].path.size());
-        settings.SetString(KEY_LAST_PATH, cur_path);
+        nvs.setString(NVS_NS, KEY_LAST_PATH, cur_path);
     }
 }
 
@@ -3308,7 +3297,7 @@ void AppMusicPlayer::refresh_radio_ui()
     }
 
     std::string info = _wifi_svc->is_wifi_connected()
-                           ? ("Wi-Fi: " + _wifi_svc->get_ip_address() + "  (custom: /sd/radio.txt)")
+                           ? ("Wi-Fi: " + _wifi_svc->get_ip_address() + "  (web remote)")
                            : "Tap any station to connect Wi-Fi & stream";
     lv_label_set_text(_lbl_radio_info, clip_text(info, 46).c_str());
 }

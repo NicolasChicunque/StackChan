@@ -17,6 +17,7 @@
 #include <esp_lcd_ili9341.h>
 #include <esp_timer.h>
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include "stackchan_camera.h"
 #include "hal_bridge.h"
@@ -27,6 +28,8 @@
 #define XPOWERS_AXP2101_ICC_CHG_SET (0x62)
 
 namespace {
+
+std::atomic<AudioCodec*> s_audio_codec_ptr{nullptr};
 
 struct LcdInitCommand {
     uint8_t command;
@@ -690,12 +693,10 @@ public:
         GetBacklight()->RestoreBrightness();
     }
 
-    // All fallback paths (no saved SSID, timeout, explicit reconfiguration) use
-    // the same BLE App setup flow. Never start the upstream configuration AP.
     void StartWifiConfigMode() override
     {
-        ESP_LOGW(TAG, "WiFi setup required; opening StackChan App setup");
-        GetHAL().requestAppSetup();
+        ESP_LOGW(TAG, "WiFi setup required; returning to StackChan autonomous Web Setup");
+        GetHAL().requestWarmRebootByName("SETUP", SetupMode::Provisioning);
     }
 
     virtual AudioCodec* GetAudioCodec() override
@@ -704,6 +705,7 @@ public:
                                             AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS,
                                             AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_AW88298_ADDR,
                                             AUDIO_CODEC_ES7210_ADDR, AUDIO_INPUT_REFERENCE, 60.0f);
+        s_audio_codec_ptr.store(&audio_codec);
         return &audio_codec;
     }
 
@@ -817,29 +819,37 @@ uint8_t hal_bridge::board_get_backlight_brightness()
 
 void hal_bridge::board_set_speaker_volume(uint8_t volume, bool permanent)
 {
-    auto& board      = Board::GetInstance();
-    auto audio_codec = board.GetAudioCodec();
-    if (audio_codec) {
+    if (AudioCodec* audio_codec = s_audio_codec_ptr.load()) {
         Settings settings("audio", false);
         const int persisted_volume = settings.GetInt("output_volume", audio_codec->output_volume());
         audio_codec->SetOutputVolume(volume);
         if (!permanent) {
             Settings writable_settings("audio", true);
             writable_settings.SetInt("output_volume", persisted_volume);
-            return;
         }
+        return;
+    }
+    if (permanent) {
+        Settings writable_settings("audio", true);
+        writable_settings.SetInt("output_volume", volume);
     }
 }
 
 uint8_t hal_bridge::board_get_speaker_volume()
 {
+    if (AudioCodec* audio_codec = s_audio_codec_ptr.load()) {
+        const int live_vol = audio_codec->output_volume();
+        if (live_vol >= 0 && live_vol <= 100) {
+            return static_cast<uint8_t>(live_vol);
+        }
+    }
     int volume = 70;
     Settings settings("audio", false);
     volume = settings.GetInt("output_volume", volume);
     if (volume <= 0) {
         volume = 10;
     }
-    return volume;
+    return static_cast<uint8_t>(volume);
 }
 
 void hal_bridge::toggle_xiaozhi_chat_state()

@@ -20,17 +20,20 @@
 
 ## What's Included
 
-Built on top of the official M5Stack StackChan firmware (preserving `AI.AGENT`, `AVATAR`, `DANCE`, `ESPNOW.REMOTE`, `EZDATA`, and `SETUP`), **Community Suite** adds a scrollable 3×3 launcher, a unified top status bar (**Home** + info + **`[- VOL +]`**), MicroSD custom & full-screen `320×240` avatars, and seven flagship apps alongside **`APP.CENTER`**:
+Built on top of the official M5Stack StackChan firmware (preserving `AI.AGENT`, `AVATAR`, `DANCE`, `ESPNOW.REMOTE`, `EZDATA`, and `SETUP`), **Community Suite** runs **100% autonomously without external apps, cloud accounts, or a mandatory microSD card**. Configure Wi-Fi, Gemini Live, Personality, TVs, Radio, and JSON backups straight from any phone/PC browser via **`SETUP → Web Setup`** (local HTTP `:80` portal), or choose **"Use Offline"** at first boot.
+
+Highlights alongside the scrollable 3×3 launcher, unified top status bar (**Home** + info + **`[- VOL +]`**), and **`APP.CENTER`**:
 
 | App | Highlights |
 | --- | --- |
-| **`VOICE`** | Hands-free **Voice OS** powered by Gemini Live + local VAD + offline Wake Word `SLEEP` mode (built-in WakeNet9L or custom `/sd/config/voice.txt` + MultiNet7) with extensible `IVoiceSkill` control over Music/Radio, Alarms/Timers/Stopwatch, Wi-Fi/USB-C Speaker, Multi-TV Android TV control, Robot Dance/Motion, Avatar switching, and device telemetry. |
+| **`VOICE`** | Hands-free **Voice OS** powered by Gemini Live + local VAD + offline Wake Word `SLEEP` mode (built-in WakeNet9L or optional MultiNet7) with extensible `IVoiceSkill` control over Music/Radio, Alarms/Timers/Stopwatch, Wi-Fi/USB-C Speaker, Multi-TV Android TV control, Robot Dance/Motion, Avatar switching, and device telemetry. Configured in NVS via **`SETUP → Web Setup`**. |
 | **`SPEAKER`** | Unified **Wi-Fi** (Web App + QR + WebSocket PCM + low-latency UDP `8765`) and native **USB-C OTG UAC2** (`StackChan Speaker`) external speaker with real-time 128-pt FFT lip-sync, 8-band EQ, reactive servo dance, and RGB LED feedback. |
-| **`TV`** | Direct Wi-Fi **Multi-TV Android TV / Google TV Remote** (Protocol v2 over LAN TLS, zero PC/server) supporting up to 6 saved TVs, mDNS discovery, on-screen 6-char Hex PIN pairing, tactile D-Pad/media UI, ADB app sync, and `/sd/config/tv_apps.txt` launchers. |
-| **`MUSIC`** | Offline `.mp3`/`.wav` player from MicroSD (PSRAM index for 1,000+ tracks), live HTTP/HTTPS Internet Radio, and a built-in **Web Remote + QR code** with Wi-Fi MP3 upload. |
-| **`ALARM`** | RTC-backed Alarm Clock, Countdown Timer, and Stopwatch with laps, synthesized + MicroSD `.mp3` ringtones, background wake service, Nightstand mode, pet-to-snooze, and shake-to-stop. |
-| **`GEMINI`** | Direct **Gemini Live API** voice assistant over Wi-Fi (`WSS`, no PC required) with hands-free adaptive VAD, voice & pitch presets, plus **Auto-Attach MCP** to escalate coding/workspace tasks to an optional PC host ([architecture](docs/stackchan-mcp-flow.svg)). |
-| **`APP.CENTER`** | Built-in **Community / Official** store toggle for Wi-Fi HTTPS OTA switching between firmware packs and standalone apps, plus optional `/sd/apps/` offline caching. |
+| **`TV`** | Direct Wi-Fi **Multi-TV Android TV / Google TV Remote** (Protocol v2 over LAN TLS, zero PC/server) supporting up to 6 saved TVs, mDNS discovery, on-screen 6-char Hex PIN pairing, tactile D-Pad/media UI, ADB app sync, and NVS/pinned app launchers. |
+| **`MUSIC`** | Offline `.mp3`/`.wav` player from optional microSD (PSRAM index for 1,000+ tracks), live HTTP/HTTPS Internet Radio (custom streams in NVS or `/sd/config/radio_ext.txt`), and a built-in **Web Remote + QR code** with Wi-Fi MP3 upload. |
+| **`ALARM`** | RTC-backed Alarm Clock, Countdown Timer, and Stopwatch with laps, synthesized + optional microSD `.mp3` ringtones, background wake service, Nightstand mode, pet-to-snooze, and shake-to-stop. |
+| **`GEMINI`** | Direct **Gemini Live API** voice assistant over Wi-Fi (`WSS`, no PC required) configured from shared NVS settings, with hands-free adaptive VAD, voice & pitch presets, plus **Auto-Attach MCP** to escalate coding/workspace tasks to an optional PC host ([architecture](docs/stackchan-mcp-flow.svg)). |
+| **`SETUP`** | Autonomous setup portal (**Web Setup** AP hotspot + LAN token mode), multi-network Wi-Fi selector, Device settings (Robot Name, Avatar Style, Status Bar, Volume, Brightness, Timezone), Hardware Test, App visibility, and manual **Import from microSD** / JSON backup. |
+| **`APP.CENTER`** | Built-in **Community / Official** store toggle (configurable URL in NVS) for Wi-Fi HTTPS OTA switching between firmware packs and standalone apps, plus optional `/sd/apps/` offline caching. |
 
 > **Want more?** Inside `APP.CENTER` (Community tab), install the **Community Labs Pack (12 Apps)**: `FX` Currency, `HEALTH` Water/Break Reminders, `GAMES` Shake-to-Roll Dice, `DECK` Stream Deck, `NFC` Studio, `HOME` Smart Home & IR, `CALENDAR`, `ENGLISH` Streaks, `TRAKT`, `FILES` SD Explorer, `COMPANION` Buddy, and `SENTINEL` CI Monitor.
 
@@ -73,8 +76,8 @@ All apps can be shown or hidden anytime in **`SETUP → Apps → App visibility`
 ### 1. M5Burner — 1-Click USB-C Flash *(Recommended)*
 
 1. Open **[M5Burner](https://burner.m5stack.com/)**, select **CoreS3 / StackChan**, and search for **StackChan Community Suite** *(or download `stackchan-community-suite-merged.bin` from [GitHub Releases](https://github.com/NicolasChicunque/StackChan/releases) and flash at offset `0x0`)*.
-2. Connect StackChan via USB-C, click **Burn**, and configure Wi-Fi on first boot.
-3. Once installed, you can switch to **Community Labs Pack**, standalone apps, or back to the **Official M5Stack** firmware over Wi-Fi via **`APP.CENTER`**.
+2. Connect StackChan via USB-C, click **Burn**, and on first boot either launch **Setup Hotspot** from your phone/PC browser (`http://192.168.4.1`) or tap **"Use Offline"** to explore offline apps right away.
+3. Anytime later, open **`SETUP → Web Setup`** to edit Wi-Fi, Gemini API key/personality, TVs, Radio, or export/restore a full JSON backup — and switch between **Community Labs Pack**, standalone apps, or **Official M5Stack** firmware via **`APP.CENTER`**.
 
 ### 2. Wi-Fi OTA *(Already on Community Suite)*
 
@@ -93,23 +96,22 @@ See [firmware/README.md](firmware/README.md) for modular `STACKCHAN_ENABLE_APP_*
 
 ---
 
-## MicroSD Card Layout
+## MicroSD Card Layout *(Optional)*
 
-Format a microSD card as **FAT32** (mounted at `/sd`). Everything is optional — the firmware works out of the box without a card:
+All core settings (Wi-Fi networks, Gemini API key, Voice/Personality, Robot Name, Timezone, Custom Radio, TV list, and App visibility) live in internal **NVS** and are edited via **`SETUP → Web Setup`**. A **FAT32** microSD card (`/sd`) is **completely optional** for heavy media, JSON backups, and manual legacy import:
 
 | Path on MicroSD | Purpose |
 | --- | --- |
 | `/sd/music/` *(or `/sd/`)* | `.mp3` and `.wav` files for **`MUSIC`**, **`VOICE`**, and **`ALARM`** ringtones (scanned recursively). |
-| `/sd/config/gemini.txt` | Free Google AI Studio API key for **`GEMINI`** & **`VOICE`** (cached to NVS; optional line 2: model ID, line 3: voice). |
-| `/sd/config/voice.txt` | Optional custom offline wake phrase & idle timeout settings for **`VOICE`** (pair with `/sd/models/srmodels_mn7_en.bin`). |
-| `/sd/config/radio.txt` | Custom Internet Radio stations (`Name|StreamURL`, one per line) for **`MUSIC`** & **`VOICE`**. |
-| `/sd/config/tv_apps.txt` | Custom Android TV app launchers (`Label|PackageOrURL`, one per line) for **`TV`** & **`VOICE`**. |
-| `/sd/config/store.txt` | Optional custom JSON catalog URL override for **`APP.CENTER`**. |
-| `/sd/avatars/avatar_*.bin` | Custom LVGL v9 character sprites (enable **Custom** in `SETUP → Avatar Style`). See [docs/CUSTOM_AVATARS.md](docs/CUSTOM_AVATARS.md). |
-| `/sd/avatars_full/avatar_*.bin` | Full-screen `320×240` RGB565 portraits (enable **Full Face** in `SETUP → Avatar Style`; convert with `firmware/scripts/convert_avatars_full.py`). |
+| `/sd/avatars/avatar_*.bin` | Custom LVGL v9 character sprites (enable **Custom** in `SETUP → Device → Avatar Style`). See [docs/CUSTOM_AVATARS.md](docs/CUSTOM_AVATARS.md). |
+| `/sd/avatars_full/avatar_*.bin` | Full-screen `320×240` RGB565 portraits (enable **Full Face** in `SETUP → Device → Avatar Style`; convert with `firmware/scripts/convert_avatars_full.py`). |
 | `/sd/apps/` | Cached `.bin` firmwares for offline switching in **`APP.CENTER`**. |
+| `/sd/config/backup.json` | Canonical JSON backup exported from or restored via **`SETUP → Web Setup`** / **`SETUP → Advanced → Import from microSD`**. |
+| `/sd/config/ext_prompt.txt` | Optional extended system prompt (`> 400` bytes) when `ext_prompt` is enabled in **`VOICE`**. |
+| `/sd/config/radio_ext.txt` | Optional overflow Internet Radio list (`Name\|StreamURL`) beyond the 8 NVS stations. |
+| `/sd/models/srmodels_mn7_en.bin` | Optional MultiNet7 acoustic model for custom offline wake phrases. |
 
-*(Legacy root paths `/sd/gemini.txt`, `/sd/radio.txt`, and `/sd/store.txt` are also supported.)*
+*(Legacy `/sd/config/gemini.txt`, `voice.txt`, `radio.txt`, `tv.txt`, `tv_apps.txt`, `store.txt`, and `personality.txt` are not auto-loaded on boot; use **`SETUP → Advanced → Import from microSD`** once to migrate them into NVS.)*
 
 ---
 

@@ -316,7 +316,9 @@ void SpeakerWifiService::stop()
     for (int i = 0; i < 60 && (!_worker_exited.load() || !_udp_exited.load()); ++i) {
         vTaskDelay(pdMS_TO_TICKS(25));
     }
-    stop_httpd();
+    if (_worker_exited.load()) {
+        stop_httpd();
+    }
 }
 
 bool SpeakerWifiService::is_wifi_connected() const
@@ -459,9 +461,21 @@ void SpeakerWifiService::worker_task_loop()
             std::lock_guard<std::mutex> lk(_state_mtx);
             _status_text = "Wi-Fi disconnected";
         } else if (!_web_running.load()) {
+            esp_wifi_set_ps(WIFI_PS_NONE);
             if (start_httpd()) {
                 std::lock_guard<std::mutex> lk(_state_mtx);
                 _status_text = "http://" + get_ip_address();
+            }
+            if (_udp_exited.load()) {
+                _udp_exited = false;
+                BaseType_t udp_ok = xTaskCreatePinnedToCoreWithCaps(udp_task_entry, "spk_udp", 4096, this, 5, nullptr, 0,
+                                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (udp_ok != pdPASS) {
+                    udp_ok = xTaskCreatePinnedToCore(udp_task_entry, "spk_udp", 3072, this, 5, nullptr, 0);
+                }
+                if (udp_ok != pdPASS) {
+                    _udp_exited = true;
+                }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(500));
