@@ -8,6 +8,7 @@
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v6.1-E7352C?logo=espressif&logoColor=white)](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/index.html)
 [![Hardware](https://img.shields.io/badge/Hardware-M5Stack%20CoreS3-0071C5)](https://docs.m5stack.com/en/StackChan)
 [![Release](https://img.shields.io/github/v/release/NicolasChicunque/StackChan?label=Latest%20Release)](https://github.com/NicolasChicunque/StackChan/releases)
+[![Built with AI-Assisted](https://img.shields.io/badge/Built%20with-AI--Assisted-7c3aed)](#about--support)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [Apps](#whats-included) · [Quick Install](#quick-install) · [MicroSD Layout](#microsd-card-layout) · [Docs](#documentation) · [Support](#about--support)
